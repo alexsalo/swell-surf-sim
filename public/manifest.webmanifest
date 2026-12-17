@@ -1,0 +1,15 @@
+{
+  "name": "SWELL — 3D Surf Simulator",
+  "short_name": "SWELL",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09151c",
+  "theme_color": "#09151c",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
