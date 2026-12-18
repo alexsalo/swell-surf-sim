@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { SpotConfig } from '../types';
+import type { ProceduralTexturePack } from './proceduralTextures';
 
 const SKY_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldDir;
@@ -40,9 +41,9 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float v = 0.0;
     float a = 0.5;
     mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
       v += a * noise(p);
-      p = rot * p * 2.03;
+      p = rot * p * 2.04;
       a *= 0.5;
     }
     return v;
@@ -52,60 +53,62 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     vec3 dir = normalize(vWorldDir);
     float elev = clamp(dir.y, 0.0, 1.0);
     vec3 L = normalize(uSunDir);
+    float sunDot = max(dot(dir, L), 0.0);
 
-    // Rich Rayleigh atmospheric sky gradient with luminous tropical horizon haze
-    vec3 sky = mix(uHorizon, uZenith, pow(elev, 0.48));
-    float horizonBand = pow(1.0 - elev, 6.0);
-    sky = mix(sky, mix(uHorizon, uSunColor, 0.25) * 1.06, horizonBand * 0.62);
+    // Cinematic two-temperature Dawn Patrol / Golden Hour atmospheric gradient:
+    // Deep moody indigo-cobalt zenith sweeping down into warm coral-amber sunrise horizon!
+    vec3 midSky = mix(uHorizon, uZenith, 0.42);
+    vec3 sky = mix(uHorizon, midSky, smoothstep(0.0, 0.24, elev));
+    sky = mix(sky, uZenith, smoothstep(0.18, 0.82, elev));
 
-    // Subtle underwater-sky blend below horizon for clean PMREM reflections
+    // Warm horizon alpenglow band strongest toward the solar azimuth
+    float horizonBand = pow(1.0 - elev, 5.2);
+    vec3 alpenglow = mix(uHorizon, uSunColor * 1.18, 0.42 + 0.42 * pow(sunDot, 1.8));
+    sky = mix(sky, alpenglow, horizonBand * 0.72);
+
     if (dir.y < 0.0) {
-      sky = mix(uHorizon * 0.88, uZenith * 0.35, clamp(-dir.y * 2.5, 0.0, 1.0));
+      sky = mix(uHorizon * 0.78, uZenith * 0.30, clamp(-dir.y * 2.5, 0.0, 1.0));
     }
 
-    // Mie forward scattering solar aura + HDR sun disc
-    float sunDot = max(dot(dir, L), 0.0);
-    float mieWide = pow(sunDot, 5.0) * 0.34;
-    float mieTight = pow(sunDot, 36.0) * 0.68;
-    float sunCorona = pow(sunDot, 260.0) * 1.4;
-    float sunDisc = smoothstep(0.9986, 0.9995, sunDot) * 6.0;
+    // Mie forward scattering solar aura + crisp HDR sun disc
+    float mieWide = pow(sunDot, 5.0) * 0.42;
+    float mieTight = pow(sunDot, 38.0) * 0.82;
+    float sunCorona = pow(sunDot, 240.0) * 1.65;
+    float sunDisc = smoothstep(0.9986, 0.9995, sunDot) * 6.5;
     sky += uSunColor * (mieWide + mieTight + sunCorona + sunDisc);
 
-    // Multi-layered volumetric-feel tropical cumulus clouds + high wispy cirrus
+    // Dramatic 3D-lit brooding cumulus & high cirrus catching warm sunrise coral-gold rims!
     if (dir.y > 0.01) {
-      // High wispy trade-wind cirrus streaks
-      vec2 cirrusUv = dir.xz / (dir.y + 0.32) * 1.9 + vec2(uTime * 0.004, 0.0);
+      vec2 cirrusUv = dir.xz / (dir.y + 0.30) * 1.85 + vec2(uTime * 0.004, 0.0);
       float cirrus = fbm(vec2(cirrusUv.x * 2.4, cirrusUv.y * 0.65));
-      float cirrusMask = smoothstep(0.56, 0.84, cirrus) * smoothstep(0.05, 0.35, dir.y) * (1.0 - smoothstep(0.68, 0.96, dir.y));
-      sky = mix(sky, mix(vec3(0.95, 0.98, 1.0), uSunColor * 1.15, pow(sunDot, 2.0)), cirrusMask * 0.26);
+      float cirrusMask = smoothstep(0.54, 0.84, cirrus) * smoothstep(0.05, 0.34, dir.y) * (1.0 - smoothstep(0.68, 0.96, dir.y));
+      vec3 cirrusCol = mix(uHorizon * 1.08, uSunColor * 1.25, 0.35 + 0.55 * pow(sunDot, 1.6));
+      sky = mix(sky, cirrusCol, cirrusMask * 0.32);
 
-      // Billowing 3D-lit tropical cumulus deck (sampling offset toward sun for self-shadowing!)
-      vec2 cloudUv = dir.xz / (dir.y + 0.16) * 1.08 + vec2(uTime * 0.007, -uTime * 0.0025);
+      vec2 cloudUv = dir.xz / (dir.y + 0.16) * 1.06 + vec2(uTime * 0.006, -uTime * 0.002);
       float cBase = fbm(cloudUv);
       float cDetail = fbm(cloudUv * 2.45 + vec2(2.7, -1.9));
-      float density = cBase * 0.72 + cDetail * 0.28;
+      float density = cBase * 0.70 + cDetail * 0.30;
 
-      // Directional light marching offset toward sun for crisp silver-lining cloud rims!
-      vec2 sunStep = L.xz * 0.095;
-      float cSunSample = fbm(cloudUv + sunStep) * 0.72 + fbm((cloudUv + sunStep) * 2.45 + vec2(2.7, -1.9)) * 0.28;
-      float selfLit = clamp((density - cSunSample) * 2.8 + 0.52, 0.0, 1.0);
+      // Light-marching step toward low dawn sun for high-contrast moody cloud bases & fiery warm rims!
+      vec2 sunStep = L.xz * 0.11;
+      float cSunSample = fbm(cloudUv + sunStep) * 0.70 + fbm((cloudUv + sunStep) * 2.45 + vec2(2.7, -1.9)) * 0.30;
+      float selfLit = clamp((density - cSunSample) * 3.2 + 0.46, 0.0, 1.0);
 
       float cloudMask =
-        smoothstep(0.47, 0.77, density) *
-        smoothstep(0.015, 0.14, dir.y) *
-        (1.0 - smoothstep(0.60, 0.92, dir.y));
+        smoothstep(0.45, 0.76, density) *
+        smoothstep(0.012, 0.13, dir.y) *
+        (1.0 - smoothstep(0.62, 0.94, dir.y));
 
-      // Silver lining bright boost near sun
-      float silverLining = pow(sunDot, 5.0) * (1.0 - smoothstep(0.55, 0.85, density)) * 0.95;
+      float silverLining = pow(sunDot, 4.5) * (1.0 - smoothstep(0.52, 0.84, density)) * 1.15;
 
-      vec3 cloudShadow = mix(uZenith * 0.62, uHorizon * 0.82, 0.58);
-      vec3 cloudLit = mix(vec3(0.98, 0.99, 1.0), uSunColor * 1.22, 0.35 + 0.5 * pow(sunDot, 1.8));
-      vec3 cloudCol = mix(cloudShadow, cloudLit, clamp(selfLit * 0.88 + 0.12, 0.0, 1.0));
+      vec3 cloudDark = mix(uZenith * 0.52, vec3(0.24, 0.25, 0.36), 0.52);
+      vec3 cloudWarm = mix(uHorizon * 1.12, uSunColor * 1.32, 0.48 + 0.45 * pow(sunDot, 1.5));
+      vec3 cloudCol = mix(cloudDark, cloudWarm, clamp(selfLit * 0.92 + 0.08, 0.0, 1.0));
       cloudCol += uSunColor * silverLining;
 
-      // Blend distant horizon clouds softly into atmospheric mist
-      float horizFade = smoothstep(0.01, 0.12, dir.y);
-      sky = mix(sky, cloudCol, cloudMask * 0.78 * horizFade);
+      float horizFade = smoothstep(0.01, 0.11, dir.y);
+      sky = mix(sky, cloudCol, cloudMask * 0.82 * horizFade);
     }
 
     gl_FragColor = vec4(sky, 1.0);
@@ -113,11 +116,9 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 /**
- * High-detail procedural coastal mountain & tropical volcanic massif shader:
- * - Multi-octave weathered basalt/limestone rock micro-normal perturbation (zero plastic flatness!)
- * - Dense tropical rainforest canopy on slopes & ridges
- * - Silvery cascading mountain waterfalls in steep Tahitian ravines
- * - Low tropical clouds/mist hugging high peaks + physically-inspired aerial perspective!
+ * High-resolution hardware-normal-mapped volcanic mountain massif shader:
+ * Uses our 256px seamless ridged basalt/foliage normal map (16x anisotropic!)
+ * so distant cliffs & peaks look razor-sharp with zero polygonal shading!
  */
 const COAST_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldPos;
@@ -142,47 +143,16 @@ const COAST_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
   uniform vec3 uSkyZenith;
+  uniform vec3 uSkyHorizon;
   uniform vec3 uFogColor;
   uniform float uFogDensity;
   uniform float uIsTahiti;
   uniform float uTime;
+  uniform sampler2D uTerrainNormalMap;
 
   varying vec3 vWorldPos;
   varying vec3 vNormal;
   varying float vRidge;
-
-  float hash21(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-  }
-
-  vec3 noised(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    vec2 du = 6.0 * f * (1.0 - f);
-    float a = hash21(i);
-    float b = hash21(i + vec2(1.0, 0.0));
-    float c = hash21(i + vec2(0.0, 1.0));
-    float d = hash21(i + vec2(1.0, 1.0));
-    return vec3(
-      a + (b - a) * u.x + (c - a) * u.y + (a - b - c + d) * u.x * u.y,
-      du * vec2((b - a) + (a - b - c + d) * u.y, (c - a) + (a - b - c + d) * u.x)
-    );
-  }
-
-  float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat2 r = mat2(0.8, 0.6, -0.6, 0.8);
-    for (int i = 0; i < 3; i++) {
-      v += a * noised(p).x;
-      p = r * p * 2.05;
-      a *= 0.5;
-    }
-    return v;
-  }
 
   void main() {
     vec3 geomN = normalize(vNormal);
@@ -190,72 +160,119 @@ const COAST_FRAGMENT_SHADER = /* glsl */ `
     vec3 V = normalize(cameraPosition - vWorldPos);
     float dist = length(cameraPosition - vWorldPos);
 
-    // Analytic micro-normal bump for jagged basalt cliffs & bumpy rainforest canopy!
-    vec3 nMacro = noised(vec2(vWorldPos.x * 0.055, vWorldPos.y * 0.085));
-    vec3 nFine = noised(vec2(vWorldPos.x * 0.22, vWorldPos.y * 0.28 + vWorldPos.z * 0.14));
-    float detailFade = 1.0 / (1.0 + dist * dist * 0.000018);
-    vec3 bump = vec3(nMacro.y * 0.42 + nFine.y * 0.22, 0.0, nMacro.z * 0.35 + nFine.z * 0.18) * detailFade;
-    vec3 N = normalize(geomN + bump * 0.55);
+    // Hardware-mipmapped dual-scale ridged rock & rainforest canopy normal perturbation!
+    vec2 uvMacro = vec2(vWorldPos.x * 0.018, vWorldPos.y * 0.024 + vWorldPos.z * 0.012);
+    vec2 uvFine = vec2(vWorldPos.x * 0.068, vWorldPos.y * 0.088 + vWorldPos.z * 0.04);
+    vec4 tMacro = texture2D(uTerrainNormalMap, uvMacro);
+    vec4 tFine = texture2D(uTerrainNormalMap, uvFine);
+
+    vec2 bumpXY = (tMacro.rg * 2.0 - 1.0) * 0.52 + (tFine.rg * 2.0 - 1.0) * 0.34;
+    vec3 T = normalize(cross(vec3(0.0, 1.0, 0.0), geomN + vec3(0.001, 0.0, 0.001)));
+    vec3 B = normalize(cross(geomN, T));
+    vec3 N = normalize(geomN + T * bumpXY.x + B * bumpXY.y);
 
     float NdotL = max(dot(N, L), 0.0);
+    float crag = clamp(tMacro.a * 0.6 + tFine.a * 0.4, 0.0, 1.0);
 
-    // Layered weathered volcanic/limestone rock strata
-    float warp = fbm(vWorldPos.xz * 0.025) * 9.0;
-    float strata = sin((vWorldPos.y + warp) * 0.28) * 0.35 + 0.5;
-    float crag = fbm(vec2(vWorldPos.x * 0.08, vWorldPos.y * 0.14));
-    vec3 rock = mix(uRockDark, uRockColor, clamp(strata * 0.35 + crag * 0.5 + nFine.x * 0.15, 0.0, 1.0));
+    vec3 rock = mix(uRockDark, uRockColor, clamp(crag * 0.72 + vRidge * 0.28, 0.0, 1.0));
 
-    // Lush emerald tropical rainforest / coastal vegetation clinging to ridges and mid-slopes!
-    float canopy = fbm(vWorldPos.xz * 0.16 + vec2(vWorldPos.y * 0.05));
-    float slopeAllow = uIsTahiti > 0.5 ? smoothstep(0.18, 0.62, geomN.y + (canopy - 0.45) * 0.35) : smoothstep(0.42, 0.76, geomN.y + (crag - 0.5) * 0.2);
-    float aboveShore = smoothstep(2.2, 10.5, vWorldPos.y);
+    // Velvety dark-emerald tropical rainforest canopy on ridges & mid-slopes
+    float slopeAllow = uIsTahiti > 0.5
+      ? smoothstep(0.16, 0.58, geomN.y + (crag - 0.45) * 0.32)
+      : smoothstep(0.40, 0.75, geomN.y + (crag - 0.48) * 0.22);
+    float aboveShore = smoothstep(2.0, 9.5, vWorldPos.y);
     float foliageMask = slopeAllow * aboveShore;
 
-    vec3 jungle = mix(uFoliageColor, uFoliageLight, clamp(canopy * 0.85 + vRidge * 0.35, 0.0, 1.0));
+    vec3 jungle = mix(uFoliageColor, uFoliageLight, clamp(tFine.a * 0.7 + vRidge * 0.45, 0.0, 1.0));
     vec3 albedo = mix(rock, jungle, foliageMask);
 
-    // Warm sandy / coral shoreline & whitewater coastal surf line at water level!
-    float shoreMask = 1.0 - smoothstep(0.4, 5.2, vWorldPos.y);
-    albedo = mix(albedo, uSandColor, shoreMask * 0.78);
-    float surfEdge = (1.0 - smoothstep(-0.3, 1.4, vWorldPos.y)) * (0.65 + 0.35 * sin(vWorldPos.x * 0.14 + uTime * 1.4));
-    albedo = mix(albedo, vec3(0.95, 0.99, 1.0), surfEdge * 0.82);
+    // Coastal shoreline & whitewater reef break
+    float shoreMask = 1.0 - smoothstep(0.4, 5.0, vWorldPos.y);
+    albedo = mix(albedo, uSandColor, shoreMask * 0.74);
+    float surfEdge = (1.0 - smoothstep(-0.3, 1.3, vWorldPos.y)) * (0.65 + 0.35 * sin(vWorldPos.x * 0.14 + uTime * 1.4));
+    albedo = mix(albedo, vec3(0.95, 0.96, 0.98), surfEdge * 0.78);
 
-    // Iconic silvery Tahitian cliff waterfalls cascading down steep basalt valleys!
+    // Silvery cascading Tahitian waterfalls in steep cliff ravines!
     if (uIsTahiti > 0.5) {
-      float ravine = smoothstep(0.32, 0.04, abs(sin(vWorldPos.x * 0.031 + 0.8))) * (1.0 - smoothstep(0.45, 0.72, geomN.y));
-      float fallLine = smoothstep(0.76, 0.92, noised(vec2(vWorldPos.x * 0.38, vWorldPos.y * 0.03 + uTime * 0.55)).x);
+      float ravine = smoothstep(0.30, 0.04, abs(sin(vWorldPos.x * 0.031 + 0.8))) * (1.0 - smoothstep(0.44, 0.70, geomN.y));
+      float fallLine = smoothstep(0.68, 0.88, texture2D(uTerrainNormalMap, vec2(vWorldPos.x * 0.08, vWorldPos.y * 0.01 + uTime * 0.08)).a);
       float waterfall = ravine * fallLine * smoothstep(14.0, 35.0, vWorldPos.y) * (1.0 - smoothstep(115.0, 155.0, vWorldPos.y));
-      albedo = mix(albedo, vec3(0.92, 0.98, 1.0), waterfall * 0.85);
+      albedo = mix(albedo, vec3(0.95, 0.94, 0.96), waterfall * 0.82);
     }
 
-    // Hemisphere + directional sunlight + dramatic deep valley occlusion!
-    float ao = clamp(0.28 + 0.72 * smoothstep(0.0, 52.0, vWorldPos.y) * (0.55 + 0.45 * vRidge), 0.24, 1.0);
-    vec3 skyAmb = mix(uFogColor * 0.24, uSkyZenith * 0.36, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-    vec3 lit = albedo * (skyAmb * ao + uSunColor * pow(NdotL, 1.05) * 1.18);
+    // RIDGE-style dramatic two-temperature mountain lighting:
+    // Cool moody indigo-slate valley shadows vs warm coral-gold dawn alpenglow on upper serrated peaks!
+    float ao = clamp(0.24 + 0.76 * smoothstep(0.0, 56.0, vWorldPos.y) * (0.50 + 0.50 * vRidge), 0.22, 1.0);
+    vec3 coolShadow = mix(uSkyZenith * 0.42, uFogColor * 0.28, 0.45);
+    float alpenglowElev = smoothstep(38.0, 140.0, vWorldPos.y);
+    vec3 sunTint = mix(uSunColor, uSkyHorizon * 1.35, alpenglowElev * 0.55);
+    vec3 lit = albedo * (coolShadow * ao + sunTint * pow(NdotL, 1.05) * 1.32);
 
-    // Subtle warm sunlit rim scattering on serrated ridge crests
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * max(dot(V, -L), 0.0);
-    lit += uSunColor * rim * 0.14;
+    // Warm golden rim-light along serrated volcanic silhouettes
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * (0.25 + 0.75 * max(dot(V, -L), 0.0));
+    lit += uSunColor * rim * (0.14 + 0.24 * alpenglowElev);
 
-    // Wispy tropical rainforest cloud-mist drifting mid-slope across high Tahitian peaks!
+    // Drifting low-lying rainforest mist bands hugging valley troughs & peaks
     if (uIsTahiti > 0.5) {
-      float peakMistNoise = fbm(vec2(vWorldPos.x * 0.014 + uTime * 0.01, vWorldPos.y * 0.026));
-      float mistBand = smoothstep(82.0, 155.0, vWorldPos.y) * smoothstep(0.46, 0.80, peakMistNoise);
-      lit = mix(lit, mix(vec3(0.92, 0.96, 0.99), uFogColor, 0.42), mistBand * 0.46);
+      float mistTex = texture2D(uTerrainNormalMap, vec2(vWorldPos.x * 0.004 + uTime * 0.003, vWorldPos.y * 0.008)).a;
+      float lowMist = (1.0 - smoothstep(8.0, 48.0, vWorldPos.y)) * smoothstep(0.32, 0.76, mistTex);
+      float peakMist = smoothstep(86.0, 165.0, vWorldPos.y) * smoothstep(0.44, 0.82, mistTex);
+      vec3 mistCol = mix(uFogColor * 0.95, uSkyHorizon * 1.06, 0.48);
+      lit = mix(lit, mistCol, clamp(lowMist * 0.42 + peakMist * 0.46, 0.0, 0.62));
     }
 
-    // Restrained aerial perspective preserving deep velvety emerald mountain silhouettes!
+    // Aerial perspective haze with warm sun forward scattering
     float heightAtten = exp(-max(0.0, vWorldPos.y) * 0.0075);
-    float fogFactor = 1.0 - exp(-pow(dist * uFogDensity * (0.52 + 0.38 * heightAtten), 1.42));
+    float fogFactor = 1.0 - exp(-pow(dist * uFogDensity * (0.52 + 0.36 * heightAtten), 1.42));
     float sunInScatter = pow(max(dot(-V, L), 0.0), 4.0);
-    vec3 hazeCol = mix(uFogColor, uSunColor * 0.95, sunInScatter * 0.22);
-    vec3 col = mix(lit, hazeCol, clamp(fogFactor, 0.0, 0.62));
+    vec3 hazeCol = mix(uFogColor, uSunColor * 1.04, sunInScatter * 0.32);
+    vec3 col = mix(lit, hazeCol, clamp(fogFactor, 0.0, 0.64));
 
     gl_FragColor = vec4(col, 1.0);
   }
 `;
 
-// Deterministic hash for terrain erosion ridges
+// Drifting translucent layered sea-mist veils (inspired by RIDGE's atmospheric valley fog!)
+const MIST_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+  void main() {
+    vUv = uv;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const MIST_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform vec3 uSunColor;
+  uniform vec3 uFogColor;
+  uniform vec3 uSunDir;
+  uniform sampler2D uFoamMap;
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vec2 uv1 = vec2(vUv.x * 2.2 + uTime * 0.015, vUv.y * 1.1);
+    vec2 uv2 = vec2(vUv.x * 4.5 - uTime * 0.022, vUv.y * 1.8 + 0.3);
+    float m1 = texture2D(uFoamMap, uv1).g;
+    float m2 = texture2D(uFoamMap, uv2).g;
+    float density = smoothstep(0.32, 0.78, m1 * 0.62 + m2 * 0.38);
+
+    // Smooth vertical & horizontal edge feathering so mist sheets never show hard edges
+    float edgeX = sin(vUv.x * 3.14159265);
+    float edgeY = pow(sin(vUv.y * 3.14159265), 1.6);
+    float alpha = density * edgeX * edgeY * 0.24;
+    if (alpha < 0.005) discard;
+
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    float sunScatter = pow(max(dot(-V, normalize(uSunDir)), 0.0), 3.0);
+    vec3 col = mix(uFogColor * 1.02, uSunColor * 1.18, 0.25 + 0.55 * sunScatter);
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
 function hash2(x: number, y: number): number {
   const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
   return s - Math.floor(s);
@@ -275,7 +292,7 @@ function vnoise2(x: number, y: number): number {
   return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
 }
 
-function ridgedFbm(x: number, y: number, octaves = 5): number {
+function ridgedFbm(x: number, y: number, octaves = 4): number {
   let sum = 0;
   let amp = 0.55;
   let freq = 1;
@@ -305,19 +322,22 @@ interface FloatingBoat {
 
 export class SurfEnvironment {
   public readonly group = new THREE.Group();
+  public readonly sunLight: THREE.DirectionalLight;
   private readonly skyMaterial: THREE.ShaderMaterial;
   private readonly coastMaterial: THREE.ShaderMaterial;
-  private readonly sunLight: THREE.DirectionalLight;
+  private readonly mistMaterial: THREE.ShaderMaterial;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly bounceLight: THREE.DirectionalLight;
   private readonly coastGroup = new THREE.Group();
   private readonly channelPropsGroup = new THREE.Group();
+  private readonly mistGroup = new THREE.Group();
   private readonly boats: FloatingBoat[] = [];
+  private readonly sunDirVec = new THREE.Vector3(0.5, 0.3, 0.8);
   private currentEnv: SpotConfig['environment'] | null = null;
   private pmremEnvTarget: THREE.WebGLRenderTarget | null = null;
 
-  constructor(spot: SpotConfig) {
-    const skyGeo = new THREE.SphereGeometry(680, 48, 32);
+  constructor(spot: SpotConfig, textures: ProceduralTexturePack) {
+    const skyGeo = new THREE.SphereGeometry(720, 48, 32);
     this.skyMaterial = new THREE.ShaderMaterial({
       vertexShader: SKY_VERTEX_SHADER,
       fragmentShader: SKY_FRAGMENT_SHADER,
@@ -337,47 +357,86 @@ export class SurfEnvironment {
       vertexShader: COAST_VERTEX_SHADER,
       fragmentShader: COAST_FRAGMENT_SHADER,
       uniforms: {
-        uRockColor: { value: new THREE.Color('#5a6760') },
-        uRockDark: { value: new THREE.Color('#25302c') },
-        uFoliageColor: { value: new THREE.Color('#144a2a') },
-        uFoliageLight: { value: new THREE.Color('#327a3d') },
-        uSandColor: { value: new THREE.Color('#d8cca8') },
+        uRockColor: { value: new THREE.Color('#3b4843') },
+        uRockDark: { value: new THREE.Color('#131c1a') },
+        uFoliageColor: { value: new THREE.Color('#0b301b') },
+        uFoliageLight: { value: new THREE.Color('#235c2e') },
+        uSandColor: { value: new THREE.Color('#b8a986') },
         uSunDir: { value: new THREE.Vector3(0.5, 0.3, 0.8) },
         uSunColor: { value: new THREE.Color(spot.palette.sunColor) },
         uSkyZenith: { value: new THREE.Color(spot.palette.skyZenith) },
+        uSkyHorizon: { value: new THREE.Color(spot.palette.skyHorizon) },
         uFogColor: { value: new THREE.Color(spot.palette.fogColor) },
         uFogDensity: { value: 0.0017 },
         uIsTahiti: { value: 1.0 },
         uTime: { value: 0 },
+        uTerrainNormalMap: { value: textures.terrainNormal },
       },
     });
 
-    // Crisp tropical sun key light
-    this.sunLight = new THREE.DirectionalLight(spot.palette.sunColor, 3.1);
-    this.group.add(this.sunLight);
+    this.mistMaterial = new THREE.ShaderMaterial({
+      vertexShader: MIST_VERTEX_SHADER,
+      fragmentShader: MIST_FRAGMENT_SHADER,
+      uniforms: {
+        uTime: { value: 0 },
+        uSunColor: { value: new THREE.Color(spot.palette.sunColor) },
+        uFogColor: { value: new THREE.Color(spot.palette.fogColor) },
+        uSunDir: { value: new THREE.Vector3(0.5, 0.3, 0.8) },
+        uFoamMap: { value: textures.foamLace },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
 
-    // Rich sky-to-turquoise hemisphere fill
+    // Crisp shadow-casting Dawn Patrol directional sunlight!
+    this.sunLight = new THREE.DirectionalLight(spot.palette.sunColor, 3.2);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.near = 2;
+    this.sunLight.shadow.camera.far = 90;
+    this.sunLight.shadow.camera.left = -12;
+    this.sunLight.shadow.camera.right = 12;
+    this.sunLight.shadow.camera.top = 12;
+    this.sunLight.shadow.camera.bottom = -12;
+    this.sunLight.shadow.bias = -0.0005;
+    this.group.add(this.sunLight);
+    this.group.add(this.sunLight.target);
+
     this.hemiLight = new THREE.HemisphereLight(
       spot.palette.skyHorizon,
       spot.palette.shallowGlow,
-      1.35
+      1.25
     );
     this.group.add(this.hemiLight);
 
-    // Upward reef-turquoise bounce light (illuminates surfer & board underside in the barrel!)
-    this.bounceLight = new THREE.DirectionalLight(spot.palette.shallowGlow, 0.95);
+    // Upward reef-turquoise water bounce light
+    this.bounceLight = new THREE.DirectionalLight(spot.palette.shallowGlow, 0.88);
     this.bounceLight.position.set(-15, -45, -25);
     this.group.add(this.bounceLight);
 
+    this.buildSeaMistLayers();
     this.group.add(this.coastGroup);
     this.group.add(this.channelPropsGroup);
+    this.group.add(this.mistGroup);
     this.applySpot(spot);
   }
 
-  /**
-   * Generates a real-time HDR PMREM environment map from our procedural sky dome
-   * so PBR fiberglass surfboards, wet surfer gear, and channel boats reflect the real sky & sun!
-   */
+  private buildSeaMistLayers(): void {
+    // Layered drifting translucent sea-mist veils creating deep atmospheric separation!
+    const specs: [number, number, number, number, number][] = [
+      [45, 16, -135, 360, 32],
+      [65, 24, -225, 520, 48],
+      [-25, 12, -95, 220, 22],
+    ];
+    for (const [mx, my, mz, mw, mh] of specs) {
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(mw, mh), this.mistMaterial);
+      plane.position.set(mx, my, mz);
+      plane.renderOrder = 4;
+      this.mistGroup.add(plane);
+    }
+  }
+
   public buildEnvironmentMap(renderer: THREE.WebGLRenderer, scene: THREE.Scene): void {
     const pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader();
@@ -397,7 +456,7 @@ export class SurfEnvironment {
   public applySpot(spot: SpotConfig): void {
     const elev = THREE.MathUtils.degToRad(spot.palette.sunElevationDeg);
     const azim = THREE.MathUtils.degToRad(spot.palette.sunAzimuthDeg);
-    const sunDir = new THREE.Vector3(
+    this.sunDirVec.set(
       Math.cos(elev) * Math.sin(azim),
       Math.sin(elev),
       Math.cos(elev) * Math.cos(azim)
@@ -405,14 +464,19 @@ export class SurfEnvironment {
 
     this.skyMaterial.uniforms.uZenith.value.set(spot.palette.skyZenith);
     this.skyMaterial.uniforms.uHorizon.value.set(spot.palette.skyHorizon);
-    this.skyMaterial.uniforms.uSunDir.value.copy(sunDir);
+    this.skyMaterial.uniforms.uSunDir.value.copy(this.sunDirVec);
     this.skyMaterial.uniforms.uSunColor.value.set(spot.palette.sunColor);
 
-    this.coastMaterial.uniforms.uSunDir.value.copy(sunDir);
+    this.coastMaterial.uniforms.uSunDir.value.copy(this.sunDirVec);
     this.coastMaterial.uniforms.uSunColor.value.set(spot.palette.sunColor);
     this.coastMaterial.uniforms.uSkyZenith.value.set(spot.palette.skyZenith);
+    this.coastMaterial.uniforms.uSkyHorizon.value.set(spot.palette.skyHorizon);
     this.coastMaterial.uniforms.uFogColor.value.set(spot.palette.fogColor);
     this.coastMaterial.uniforms.uIsTahiti.value = spot.environment === 'teahupoo' ? 1.0 : 0.0;
+
+    this.mistMaterial.uniforms.uSunDir.value.copy(this.sunDirVec);
+    this.mistMaterial.uniforms.uSunColor.value.set(spot.palette.sunColor);
+    this.mistMaterial.uniforms.uFogColor.value.set(spot.palette.fogColor);
 
     if (spot.environment === 'uluwatu') {
       this.coastMaterial.uniforms.uRockColor.value.set('#d2b793');
@@ -427,7 +491,6 @@ export class SurfEnvironment {
       this.coastMaterial.uniforms.uFoliageLight.value.set('#6e824d');
       this.coastMaterial.uniforms.uSandColor.value.set('#d4c39e');
     } else {
-      // Teahupo'o: deep velvety tropical emerald rainforest draped over dark basalt volcanic spires
       this.coastMaterial.uniforms.uRockColor.value.set('#37453f');
       this.coastMaterial.uniforms.uRockDark.value.set('#141e1b');
       this.coastMaterial.uniforms.uFoliageColor.value.set('#0b331b');
@@ -435,7 +498,7 @@ export class SurfEnvironment {
       this.coastMaterial.uniforms.uSandColor.value.set('#b8a986');
     }
 
-    this.sunLight.position.copy(sunDir).multiplyScalar(140);
+    this.sunLight.position.copy(this.sunDirVec).multiplyScalar(32);
     this.sunLight.color.set(spot.palette.sunColor);
     this.hemiLight.color.set(spot.palette.skyHorizon);
     this.hemiLight.groundColor.set(spot.palette.shallowGlow);
@@ -454,17 +517,14 @@ export class SurfEnvironment {
     }
   }
 
-  /**
-   * Builds a photorealistic multi-layered eroded volcanic mountain / cliff coastline
-   * with zero cartoon primitives!
-   */
   private rebuildCoastline(env: SpotConfig['environment']): void {
     this.clearGroup(this.coastGroup);
 
+    // Higher-resolution volcanic terrain silhouette (zero jagged mountain polygons!)
     const width = 1280;
     const depth = 300;
-    const segX = 180;
-    const segZ = 44;
+    const segX = 220;
+    const segZ = 56;
     const geo = new THREE.PlaneGeometry(width, depth, segX, segZ);
     geo.rotateX(-Math.PI / 2);
 
@@ -473,7 +533,7 @@ export class SurfEnvironment {
 
     for (let i = 0; i < pos.count; i++) {
       const vx = pos.getX(i);
-      const vz = pos.getZ(i); // -depth/2 (inland) .. +depth/2 (waterfront edge)
+      const vz = pos.getZ(i);
       const inland = THREE.MathUtils.clamp((depth * 0.5 - vz) / depth, 0, 1);
 
       const endFade =
@@ -486,7 +546,6 @@ export class SurfEnvironment {
 
       let h = 0;
       if (env === 'teahupoo') {
-        // Broad overlapping Taiarapu Peninsula emerald volcanic massif + lush forested foothills!
         const foothills = THREE.MathUtils.smoothstep(inland, 0.03, 0.22) * (18 + r2 * 16);
         const massifRise = Math.pow(THREE.MathUtils.smoothstep(inland, 0.14, 0.88), 0.95);
         const spireShape = Math.pow(r1, 1.15) * 195 + r2 * 52;
@@ -510,7 +569,6 @@ export class SurfEnvironment {
     terrain.position.set(35, 0, env === 'teahupoo' ? -335 : -245);
     this.coastGroup.add(terrain);
 
-    // Iconic Pura Luhur Uluwatu tiered Balinese cliff temple
     if (env === 'uluwatu') {
       const templeGroup = new THREE.Group();
       const templeMat = new THREE.MeshStandardMaterial({ color: '#271e18', roughness: 0.88 });
@@ -530,8 +588,8 @@ export class SurfEnvironment {
   }
 
   /**
-   * Distant Teahupo'o channel spectator boats & WSL stilt judging tower
-   * realistically scaled & weathered in the deep pass!
+   * Sculpted curved-hull Teahupo'o channel spectator boats & WSL stilt judging tower
+   * (zero blocky boxes — tapered beveled boat hulls with subtle waterline shading!)
    */
   private rebuildChannelProps(env: SpotConfig['environment']): void {
     this.clearGroup(this.channelPropsGroup);
@@ -539,61 +597,73 @@ export class SurfEnvironment {
 
     if (env !== 'teahupoo') return;
 
-    const hullOffWhite = new THREE.MeshStandardMaterial({
+    const hullOffWhite = new THREE.MeshPhysicalMaterial({
       color: '#cfd6dc',
-      roughness: 0.35,
-      metalness: 0.05,
+      roughness: 0.30,
+      metalness: 0.04,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.2,
     });
-    const hullNavy = new THREE.MeshStandardMaterial({ color: '#102f4d', roughness: 0.4 });
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: '#0c1822',
-      roughness: 0.12,
+    const hullNavy = new THREE.MeshStandardMaterial({ color: '#0f2b47', roughness: 0.38 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#0a1520',
+      roughness: 0.08,
       metalness: 0.35,
+      clearcoat: 1.0,
     });
     const canopyMat = new THREE.MeshStandardMaterial({ color: '#9eb0be', roughness: 0.78 });
-    const railMat = new THREE.MeshStandardMaterial({ color: '#8a98a3', metalness: 0.65, roughness: 0.35 });
+    const railMat = new THREE.MeshStandardMaterial({ color: '#8a98a3', metalness: 0.7, roughness: 0.3 });
+
+    // Sculpted curved boat hull planform
+    const hullShape = new THREE.Shape();
+    hullShape.moveTo(4.6, 0);
+    hullShape.quadraticCurveTo(2.4, 1.15, -3.2, 1.1);
+    hullShape.lineTo(-3.4, -1.1);
+    hullShape.quadraticCurveTo(2.4, -1.15, 4.6, 0);
+    const hullGeo = new THREE.ExtrudeGeometry(hullShape, {
+      depth: 1.05,
+      bevelEnabled: true,
+      bevelThickness: 0.14,
+      bevelSize: 0.12,
+      bevelSegments: 3,
+      curveSegments: 16,
+    });
+    hullGeo.rotateX(Math.PI / 2);
 
     const createChannelBoat = (scale: number): THREE.Group => {
       const boat = new THREE.Group();
 
-      const hull = new THREE.Mesh(new THREE.BoxGeometry(6.4, 1.15, 2.3), hullOffWhite);
-      hull.position.y = 0.42;
+      const hull = new THREE.Mesh(hullGeo, hullOffWhite);
+      hull.position.y = 0.85;
       boat.add(hull);
 
-      const bowGeo = new THREE.ConeGeometry(1.6, 2.4, 4);
-      bowGeo.rotateZ(-Math.PI / 2);
-      bowGeo.rotateX(Math.PI / 4);
-      bowGeo.scale(1, 0.52, 1.0);
-      const bow = new THREE.Mesh(bowGeo, hullOffWhite);
-      bow.position.set(4.3, 0.46, 0);
-      boat.add(bow);
-
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.38, 2.36), hullNavy);
-      stripe.position.y = 0.16;
+      const stripe = new THREE.Mesh(hullGeo, hullNavy);
+      stripe.scale.set(1.01, 0.35, 1.01);
+      stripe.position.y = 0.22;
       boat.add(stripe);
 
-      const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.15, 1.7), hullOffWhite);
-      cabin.position.set(0.2, 1.4, 0);
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.1, 1.65), hullOffWhite);
+      cabin.position.set(0.15, 1.38, 0);
       boat.add(cabin);
 
-      const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.75, 1.62), glassMat);
-      windshield.position.set(1.28, 1.52, 0);
+      const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.72, 1.58), glassMat);
+      windshield.position.set(1.22, 1.5, 0);
       windshield.rotation.z = -0.35;
       boat.add(windshield);
 
-      const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.1, 1.95), canopyMat);
-      canopy.position.set(-0.2, 2.38, 0);
+      const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.09, 1.9), canopyMat);
+      canopy.position.set(-0.2, 2.35, 0);
       boat.add(canopy);
 
-      const postGeo = new THREE.CylinderGeometry(0.035, 0.035, 1.25, 6);
+      const postGeo = new THREE.CylinderGeometry(0.032, 0.032, 1.25, 6);
       for (const [px, pz] of [
-        [-1.5, 0.85],
-        [-1.5, -0.85],
-        [1.1, 0.85],
-        [1.1, -0.85],
+        [-1.5, 0.82],
+        [-1.5, -0.82],
+        [1.1, 0.82],
+        [1.1, -0.82],
       ]) {
         const post = new THREE.Mesh(postGeo, railMat);
-        post.position.set(px, 1.72, pz);
+        post.position.set(px, 1.7, pz);
         boat.add(post);
       }
 
@@ -601,7 +671,6 @@ export class SurfEnvironment {
       return boat;
     };
 
-    // Realistically scaled boats further out in the deep Teahupo'o pass
     const boatSpecs: [number, number, number, number][] = [
       [58, -54, 0.76, 2.65],
       [78, -68, 0.92, 2.35],
@@ -657,16 +726,21 @@ export class SurfEnvironment {
     this.channelPropsGroup.add(tower);
   }
 
-  public update(reefDistance: number, time: number): void {
+  public update(reefDistance: number, time: number, focusPos?: THREE.Vector3): void {
     this.skyMaterial.uniforms.uTime.value = time;
     this.coastMaterial.uniforms.uTime.value = time;
+    this.mistMaterial.uniforms.uTime.value = time;
 
-    // Subtle parallax drift along distant headland & mountain range
+    // Keep tight directional shadow frustum centered on the surfer & board!
+    if (focusPos) {
+      this.sunLight.target.position.copy(focusPos);
+      this.sunLight.position.copy(focusPos).addScaledVector(this.sunDirVec, 32);
+    }
+
     const coastWrap = 420;
     const coastOffset = -((reefDistance * 0.16) % coastWrap) + coastWrap * 0.38;
     this.coastGroup.position.x = coastOffset;
 
-    // Gentle swell bobbing on Teahupo'o channel boats!
     for (const b of this.boats) {
       const swell = Math.sin(time * 1.45 + b.phase);
       const roll = Math.cos(time * 1.25 + b.phase * 1.3);

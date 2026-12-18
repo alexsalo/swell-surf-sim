@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Compass,
+  Heart,
   Pause,
   Play,
   RotateCcw,
@@ -292,77 +293,67 @@ export const App: React.FC = () => {
       )}
 
       {/* =====================================================================
-          IN-GAME WSL BROADCAST & TELEMETRY HUD
+          IN-GAME MINIMAL SPORTS-WATCH TELEMETRY & CIRCULAR BARREL RADAR
           ===================================================================== */}
       {hud && hud.started && (
         <>
           {/* Top Bar */}
-          <div className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-start justify-between p-3.5 sm:p-5">
-            {/* Top-Left: WSL Scoreboard & Wave Readout */}
+          <div className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-start justify-between p-4 sm:p-6">
+            {/* Top-Left: Feather-light floating spot & WSL score (no heavy box!) */}
             <div className="pointer-events-auto flex flex-col gap-2">
-              <div className="hud-glass rounded-xl px-3.5 py-2.5 shadow-lg">
+              <div className="flex flex-col drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)]">
                 <div className="flex items-center gap-2.5">
-                  <span className="font-display text-xs font-bold uppercase tracking-[0.16em] text-cyan-300">
+                  <Waves className="h-3.5 w-3.5 text-amber-300" />
+                  <span className="font-display text-xs font-bold uppercase tracking-[0.2em] text-white">
                     {spot.name}
                   </span>
-                  <span className="h-3 w-px bg-white/20" />
+                  <span className="text-white/35">·</span>
                   <span className="font-mono-num text-xs font-semibold text-white/90">
                     {hud.waveHeightFt.toFixed(1)} FT
                   </span>
-                  <span className="h-3 w-px bg-white/20" />
-                  <span className="text-[11px] font-semibold tracking-wide text-amber-200">
+                  <span className="text-white/35">·</span>
+                  <span className="text-[11px] font-semibold tracking-wider text-amber-200/95">
                     {hud.sectionHint}
                   </span>
                 </div>
 
                 {/* Live Wave Score + Best / Heat Total */}
-                <div className="mt-2 flex items-baseline gap-4">
-                  <div>
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-white/55">
-                      Wave Score
-                    </div>
-                    <div className="font-mono-num text-2xl font-bold leading-none text-white">
+                <div className="mt-1.5 flex items-baseline gap-4">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="font-mono-num text-3xl font-bold leading-none text-white">
                       {hud.currentWaveScore.toFixed(2)}
-                    </div>
+                    </span>
+                    <span className="text-[10px] font-semibold uppercase tracking-widest text-white/65">
+                      PTS
+                    </span>
                   </div>
 
                   {hud.heat.active ? (
-                    <>
-                      <div className="h-7 w-px bg-white/15" />
-                      <div>
-                        <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-amber-300">
-                          <Trophy className="h-3 w-3" />
-                          Heat ({formatClock(hud.heat.timeRemaining)})
-                        </div>
-                        <div className="font-mono-num text-lg font-bold leading-none text-white">
-                          {hud.heat.topTwoTotal.toFixed(2)}{' '}
-                          <span className="text-xs font-medium text-white/55">
-                            / {hud.heat.targetScore.toFixed(1)}
-                          </span>
-                        </div>
-                      </div>
-                    </>
+                    <div className="flex items-center gap-1.5 text-xs text-amber-200">
+                      <Trophy className="h-3.5 w-3.5 text-amber-300" />
+                      <span className="font-mono-num font-bold text-white">
+                        {hud.heat.topTwoTotal.toFixed(2)}/{hud.heat.targetScore.toFixed(0)}
+                      </span>
+                      <span className="font-mono-num text-white/75">
+                        ({formatClock(hud.heat.timeRemaining)})
+                      </span>
+                    </div>
                   ) : (
-                    <>
-                      <div className="h-7 w-px bg-white/15" />
-                      <div>
-                        <div className="text-[10px] font-semibold uppercase tracking-wider text-white/55">
-                          Best Wave
-                        </div>
-                        <div className="font-mono-num text-lg font-bold leading-none text-cyan-200">
-                          {hud.bestWaveScore.toFixed(2)}
-                        </div>
-                      </div>
-                    </>
+                    <div className="flex items-baseline gap-1.5 text-xs text-white/70">
+                      <span className="text-[10px] uppercase tracking-wider">BEST</span>
+                      <span className="font-mono-num font-bold text-cyan-200">
+                        {hud.bestWaveScore.toFixed(2)}
+                      </span>
+                    </div>
                   )}
                 </div>
               </div>
 
               {/* Active Barrel Tube Timer */}
               {hud.inBarrel && (
-                <div className="inline-flex w-fit items-center gap-2 rounded-full border border-emerald-300/60 bg-emerald-500/25 px-3.5 py-1 backdrop-blur-md">
+                <div className="inline-flex w-fit items-center gap-2 rounded-full border border-emerald-300/55 bg-emerald-500/20 px-3 py-0.5 backdrop-blur-md">
                   <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-300" />
-                  <span className="font-display text-xs font-bold tracking-[0.16em] text-emerald-100">
+                  <span className="font-display text-[11px] font-bold tracking-[0.18em] text-emerald-100">
                     IN THE BARREL
                   </span>
                   <span className="font-mono-num text-xs font-bold text-white">
@@ -372,20 +363,20 @@ export const App: React.FC = () => {
               )}
 
               {/* Maneuver Callout Feed */}
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-1">
                 {hud.maneuvers.slice(0, 3).map((m, idx) => (
                   <div
                     key={m.id}
-                    className={`inline-flex w-fit items-center gap-2 rounded-lg border px-2.5 py-1 text-xs backdrop-blur-md transition-opacity ${
+                    className={`inline-flex w-fit items-center gap-2 rounded-full border px-2.5 py-0.5 text-[11px] backdrop-blur-md transition-opacity ${
                       idx === 0
                         ? m.quality === 'epic'
-                          ? 'border-amber-300/65 bg-amber-500/25 text-amber-100'
-                          : 'border-cyan-300/45 bg-[#09151c]/70 text-white'
-                        : 'border-white/10 bg-[#09151c]/45 text-white/65 opacity-75'
+                          ? 'border-amber-300/60 bg-amber-500/20 text-amber-100'
+                          : 'border-white/20 bg-black/25 text-white'
+                        : 'border-white/10 bg-black/15 text-white/60 opacity-75'
                     }`}
                   >
                     <span className="font-display font-bold tracking-wider">{m.name}</span>
-                    {m.detail && <span className="text-[10px] text-white/65">{m.detail}</span>}
+                    {m.detail && <span className="text-[10px] text-white/70">{m.detail}</span>}
                     <span className="font-mono-num font-bold text-cyan-300">
                       +{m.points.toFixed(1)}
                     </span>
@@ -394,15 +385,15 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            {/* Top-Right: Crisp Action Buttons (inspired by air-races.vercel.app) */}
-            <div className="pointer-events-auto flex items-center gap-2">
+            {/* Top-Right: Ultra-clean minimal glass action pills */}
+            <div className="pointer-events-auto flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => gameRef.current?.cycleCamera()}
                 title="Switch Camera (C)"
-                className="hud-pill flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-white/90 hover:bg-white/15 cursor-pointer"
+                className="flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/20 px-3 text-[11px] font-semibold text-white/95 backdrop-blur-md hover:bg-white/15 cursor-pointer"
               >
-                <Camera className="h-4 w-4 text-cyan-300" />
+                <Camera className="h-3.5 w-3.5 text-amber-300" />
                 <span className="hidden sm:inline font-display tracking-wider">
                   {CAMERA_LABELS[hud.cameraMode]}
                 </span>
@@ -412,27 +403,27 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={() => gameRef.current?.nextWave('next')}
                 title="Catch Next Wave (R)"
-                className="hud-pill flex h-10 w-10 items-center justify-center rounded-xl text-white/90 hover:bg-white/15 cursor-pointer"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/20 text-white/90 backdrop-blur-md hover:bg-white/15 cursor-pointer"
               >
-                <RotateCcw className="h-4 w-4" />
+                <RotateCcw className="h-3.5 w-3.5" />
               </button>
 
               <button
                 type="button"
                 onClick={() => gameRef.current?.toggleMute()}
                 title="Toggle Audio (M)"
-                className="hud-pill flex h-10 w-10 items-center justify-center rounded-xl text-white/90 hover:bg-white/15 cursor-pointer"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/20 text-white/90 backdrop-blur-md hover:bg-white/15 cursor-pointer"
               >
-                {hud.muted ? <VolumeX className="h-4 w-4 text-white/55" /> : <Volume2 className="h-4 w-4" />}
+                {hud.muted ? <VolumeX className="h-3.5 w-3.5 text-white/55" /> : <Volume2 className="h-3.5 w-3.5" />}
               </button>
 
               <button
                 type="button"
                 onClick={() => gameRef.current?.togglePause()}
                 title="Pause / Menu (P)"
-                className="hud-pill flex h-10 w-10 items-center justify-center rounded-xl text-white/90 hover:bg-white/15 cursor-pointer"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/20 text-white/90 backdrop-blur-md hover:bg-white/15 cursor-pointer"
               >
-                {hud.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                {hud.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
               </button>
             </div>
           </div>
@@ -470,53 +461,130 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Bottom Telemetry Strip (Desktop) */}
+          {/* Bottom Sports-Watch Telemetry & Circular Wave-Pocket Radar (Desktop) */}
           {!isTouchDevice && (
-            <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex items-end justify-between p-4 sm:p-5">
-              {/* Speed & Pocket Power */}
-              <div className="hud-glass flex items-center gap-4 rounded-xl px-4 py-2.5">
+            <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex items-end justify-between p-4 sm:p-6">
+              {/* Bottom-Left: RIDGE-style Live Heart Rate / Adrenaline BPM + Speed */}
+              <div className="flex items-end gap-5 drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)]">
                 <div>
-                  <div className="font-mono-num text-2xl font-bold leading-none text-white">
-                    {hud.speedKnots}
-                  </div>
-                  <div className="mt-0.5 text-[10px] font-semibold uppercase tracking-widest text-white/55">
-                    KNOTS
-                  </div>
-                </div>
-                <div className="h-8 w-px bg-white/15" />
-                <div className="w-28">
-                  <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-white/65">
-                    <span>Pocket</span>
-                    <span className="font-mono-num text-cyan-300">
-                      {Math.round(hud.pocketProximity * 100)}%
+                  <div className="flex items-center gap-1.5">
+                    <Heart
+                      className={`h-3.5 w-3.5 ${
+                        hud.inBarrel ? 'animate-pulse text-rose-400 fill-rose-400' : 'text-amber-300 fill-amber-300/80'
+                      }`}
+                    />
+                    <span className="font-mono-num text-2xl font-bold leading-none text-white">
+                      {hud.bpm}
+                    </span>
+                    <span className="text-[10px] font-semibold uppercase tracking-widest text-white/65">
+                      BPM
                     </span>
                   </div>
-                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-300 transition-all duration-100"
-                      style={{ width: `${Math.round(hud.pocketProximity * 100)}%` }}
-                    />
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <span className="text-[10px] font-medium tracking-wider text-white/70">
+                      {hud.inBarrel
+                        ? 'Zone 4 · Peak Barrel'
+                        : hud.pocketProximity > 0.7
+                          ? 'Zone 3 · In Pocket'
+                          : 'Zone 2 · Carving'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="h-8 w-px bg-white/20" />
+
+                <div>
+                  <div className="flex items-baseline gap-1">
+                    <span className="font-mono-num text-2xl font-bold leading-none text-white">
+                      {hud.speedKnots}
+                    </span>
+                    <span className="text-[10px] font-semibold uppercase tracking-widest text-white/65">
+                      KT
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <div className="h-1 w-20 overflow-hidden rounded-full bg-white/20">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-amber-300 via-cyan-300 to-emerald-300 transition-all duration-100"
+                        style={{ width: `${Math.round(hud.pocketProximity * 100)}%` }}
+                      />
+                    </div>
+                    <span className="font-mono-num text-[10px] text-white/75">
+                      {Math.round(hud.pocketProximity * 100)}%
+                    </span>
                   </div>
                 </div>
               </div>
 
-              {/* Compact Key Legend */}
-              <div className="hud-pill hidden md:flex items-center gap-4 rounded-full px-4 py-2 text-[11px] text-white/75">
+              {/* Center-Bottom: Subtle minimal controls hint */}
+              <div className="hidden lg:flex items-center gap-4 text-[11px] text-white/65 drop-shadow-[0_1px_6px_rgba(0,0,0,0.8)]">
                 <span>
-                  <strong className="text-white">A/D</strong> Carve
+                  <strong className="text-white/95">A/D</strong> Carve
                 </span>
                 <span>
-                  <strong className="text-white">W/S</strong> Drive / Stall
+                  <strong className="text-white/95">W/S</strong> Drive / Stall
                 </span>
                 <span>
-                  <strong className="text-white">Space</strong> Pump / Air
+                  <strong className="text-white/95">Space</strong> Pump / Air
                 </span>
                 <span>
-                  <strong className="text-white">C</strong> Cam
+                  <strong className="text-white/95">C</strong> Cam
                 </span>
                 <span>
-                  <strong className="text-white">R</strong> Next Wave
+                  <strong className="text-white/95">R</strong> Next
                 </span>
+              </div>
+
+              {/* Bottom-Right: Translucent Circular Wave-Pocket / Barrel Radar (RIDGE-inspired!) */}
+              <div className="relative h-24 w-24 rounded-full border border-white/20 bg-black/25 backdrop-blur-md shadow-lg">
+                <svg viewBox="0 0 100 100" className="h-full w-full">
+                  {/* Subtle compass ticks */}
+                  <circle cx="50" cy="50" r="46" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+                  <line x1="50" y1="6" x2="50" y2="94" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
+                  <line x1="6" y1="50" x2="94" y2="50" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
+
+                  {/* Whitewater danger zone behind curl (left side) */}
+                  <path
+                    d="M 10 24 Q 26 48 16 82 L 8 68 A 46 46 0 0 1 10 24 Z"
+                    fill="rgba(255,255,255,0.18)"
+                  />
+
+                  {/* Glowing emerald barrel sweet spot arc */}
+                  <path
+                    d="M 24 38 Q 48 34 72 44 Q 56 62 24 58 Z"
+                    fill={hud.inBarrel ? 'rgba(52, 211, 153, 0.36)' : 'rgba(45, 212, 191, 0.22)'}
+                    stroke="rgba(94, 234, 212, 0.55)"
+                    strokeWidth="1"
+                  />
+
+                  {/* Wave crest line sweeping down the line */}
+                  <path
+                    d="M 12 34 Q 48 28 90 42"
+                    fill="none"
+                    stroke="rgba(255, 214, 150, 0.65)"
+                    strokeWidth="1.5"
+                    strokeDasharray="3 2"
+                  />
+
+                  {/* Live Surfer Marker + Heading Arrow */}
+                  {(() => {
+                    const sx = 50 + hud.radarX * 34;
+                    const sy = 76 - hud.radarU * 48;
+                    const deg = (-hud.radarHeading * 180) / Math.PI;
+                    return (
+                      <g transform={`translate(${sx.toFixed(1)}, ${sy.toFixed(1)}) rotate(${deg.toFixed(1)})`}>
+                        <circle
+                          r={hud.inBarrel ? 6.5 : 5}
+                          fill={hud.inBarrel ? 'rgba(52,211,153,0.35)' : 'rgba(251,191,36,0.28)'}
+                        />
+                        <polygon points="6,0 -4,-3.5 -2,0 -4,3.5" fill="#ffffff" />
+                      </g>
+                    );
+                  })()}
+                </svg>
+                <div className="pointer-events-none absolute inset-x-0 bottom-1.5 text-center font-display text-[8px] font-bold tracking-[0.2em] text-white/55">
+                  POCKET
+                </div>
               </div>
             </div>
           )}

@@ -94,6 +94,10 @@ export interface HudSnapshot {
   barrelIntensity: number; // 0..1 for POV water droplets & vignette
   pocketProximity: number; // 0..1
   pumpMomentum: number; // 0..1
+  bpm: number; // Live surfer heart rate / adrenaline (88..178)
+  radarX: number; // Normalized surfer down-the-line x (-1..+1)
+  radarU: number; // Normalized surfer face position (0..1)
+  radarHeading: number; // Surfer heading angle (radians)
   currentWaveScore: number; // 0..10 WSL scale
   bestWaveScore: number;
   waveCount: number;

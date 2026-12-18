@@ -13,7 +13,8 @@ import { CameraRig } from './cameraRig';
 import { SurfEnvironment } from './environment';
 import { OceanSystem } from './oceanSystem';
 import { SprayParticles } from './particles';
-import { SurfPostProcessing } from './postProcessing';
+import { isSoftwareRenderer, SurfPostProcessing } from './postProcessing';
+import { createProceduralTexturePack, type ProceduralTexturePack } from './proceduralTextures';
 import { ScoringSystem } from './scoring';
 import { SurferModel } from './surferModel';
 import { SurferPhysics } from './surferPhysics';
@@ -25,6 +26,7 @@ export class SurfGame {
   private readonly container: HTMLElement;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
+  private readonly textures: ProceduralTexturePack;
   private readonly cameraRig: CameraRig;
   private readonly waveField: WaveField;
   private readonly ocean: OceanSystem;
@@ -48,6 +50,7 @@ export class SurfGame {
   private simTime = 0;
   private hudThrottle = 0;
   private summaryDismissTimer = 0;
+  private surferBpm = 98;
 
   // Keyboard + touch input buffers
   private readonly keys = new Set<string>();
@@ -80,18 +83,23 @@ export class SurfGame {
     const initW = container.clientWidth || window.innerWidth;
     const initH = Math.max(1, container.clientHeight || window.innerHeight);
 
-    // Linear HDR WebGL2 renderer (ACES tone mapping & sRGB handled cleanly in SurfPostProcessing!)
+    // Linear HDR WebGL2 renderer with soft shadows (MSAA + Retina DPR + ACES handled in SurfPostProcessing!)
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(initW, initH);
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+    const isSw = isSoftwareRenderer(this.renderer);
+    this.renderer.shadowMap.enabled = !isSw;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+
+    // Build hardware-mipmapped 16x anisotropic spectral ocean, foam & terrain normal maps once at boot
+    this.textures = createProceduralTexturePack(this.renderer, isSw);
 
     const spot = SPOTS[this.spotId];
     const sizeCfg = WAVE_SIZES[this.waveSize];
@@ -100,9 +108,15 @@ export class SurfGame {
     this.cameraRig.mode = initial.cam;
 
     this.waveField = new WaveField(spot, sizeCfg);
-    this.ocean = new OceanSystem(spot);
-    this.environment = new SurfEnvironment(spot);
+    this.ocean = new OceanSystem(spot, this.textures);
+    this.environment = new SurfEnvironment(spot, this.textures);
     this.surferModel = new SurferModel();
+    this.surferModel.riderGroup.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
     this.physics = new SurferPhysics();
     this.particles = new SprayParticles(spot);
     this.audio = new SurfAudio();
@@ -114,10 +128,8 @@ export class SurfGame {
     this.scene.add(this.surferModel.wakeMesh);
     this.scene.add(this.particles.mesh);
 
-    // Bake initial real-time HDR PMREM environment cubemap from procedural sky dome
     this.environment.buildEnvironmentMap(this.renderer, this.scene);
 
-    // Full HDR post-processing composer (UnrealBloom + GoPro lens droplets + ACES color grade)
     this.postFx = new SurfPostProcessing(this.renderer, this.scene, this.cameraRig.camera, initW, initH);
     this.postFx.setExposure(spot.palette.exposure, spot.palette.sunColor);
 
@@ -408,9 +420,24 @@ export class SurfGame {
 
       // Always update ocean wave geometry, environment scroll & ambient lip spray
       this.ocean.update(this.waveField, this.simTime);
-      this.environment.update(this.waveField.reefDistance, this.simTime);
+      this.environment.update(
+        this.waveField.reefDistance,
+        this.simTime,
+        this.started ? this.physics.worldPos : undefined
+      );
       this.particles.emitLipCurtain(this.waveField, this.simTime);
       this.particles.update(dt, this.waveField.getPeelSpeed());
+
+      // Dynamic Surfer Heart Rate / Adrenaline BPM (spikes deep inside 20ft barrels & huge carves!)
+      const targetBpm = this.started
+        ? 96 +
+          Math.min(1, Math.max(0, (this.physics.speed - 7) / 14)) * 28 +
+          this.physics.pocketProximity * 18 +
+          this.physics.barrelIntensity * 34 +
+          (this.physics.phase === 'airborne' ? 18 : 0) +
+          (this.physics.phase === 'wipeout' ? 22 : 0)
+        : 88;
+      this.surferBpm = THREE.MathUtils.lerp(this.surferBpm, targetBpm, Math.min(1, dt * 2.4));
 
       if (this.summaryDismissTimer > 0) {
         this.summaryDismissTimer -= dt;
@@ -459,6 +486,10 @@ export class SurfGame {
       barrelIntensity: this.physics.barrelIntensity,
       pocketProximity: this.physics.pocketProximity,
       pumpMomentum: this.physics.pumpMomentum,
+      bpm: Math.round(this.surferBpm),
+      radarX: Math.max(-1, Math.min(1, (this.physics.x - 8) / 28)),
+      radarU: Math.max(0, Math.min(1, (this.physics.u - 0.14) / 0.60)),
+      radarHeading: this.physics.heading,
       currentWaveScore: this.scoring.currentWaveScore,
       bestWaveScore: this.scoring.bestWaveScore,
       waveCount: this.scoring.waveCount,
@@ -505,6 +536,7 @@ export class SurfGame {
     window.removeEventListener('keyup', this.handleKeyUp);
     this.postFx.dispose();
     this.environment.dispose();
+    this.textures.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

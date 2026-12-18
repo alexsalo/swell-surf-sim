@@ -293,8 +293,8 @@ export class SurferModel {
       bevelEnabled: true,
       bevelThickness: 0.022,
       bevelSize: 0.022,
-      bevelSegments: 5,
-      curveSegments: 28,
+      bevelSegments: 8,
+      curveSegments: 64,
     });
     boardGeo.rotateX(Math.PI / 2);
 
@@ -306,13 +306,11 @@ export class SurferModel {
       const vy = pos.getY(i);
       const vz = pos.getZ(i);
 
-      // Taper thickness smoothly toward nose & tail foil
       const foil = Math.max(0.45, 1 - Math.pow(vx / 1.08, 2) * 0.52);
       const noseRocker = vx > 0.15 ? Math.pow((vx - 0.15) / 0.87, 2.25) * 0.155 : 0;
       const tailRocker = vx < -0.38 ? Math.pow((-0.38 - vx) / 0.62, 2.1) * 0.055 : 0;
       pos.setXYZ(i, vx, vy * foil + noseRocker + tailRocker + 0.045, vz);
 
-      // Clean planar top-down UVs mapped to [0..1] along length & width
       uvAttr.setXY(i, (vx + 1.02) / 2.04, (vz + 0.28) / 0.56);
     }
     boardGeo.computeVertexNormals();
@@ -322,14 +320,16 @@ export class SurferModel {
       map: textures.albedo,
       roughnessMap: textures.roughness,
       bumpMap: textures.bump,
-      bumpScale: 0.008,
-      roughness: 0.25,
+      bumpScale: 0.011,
+      roughness: 0.24,
       metalness: 0.02,
-      clearcoat: 0.95,
-      clearcoatRoughness: 0.08,
-      reflectivity: 0.9,
+      clearcoat: 0.96,
+      clearcoatRoughness: 0.07,
+      reflectivity: 0.92,
     });
     const boardMesh = new THREE.Mesh(boardGeo, deckMat);
+    boardMesh.castShadow = true;
+    boardMesh.receiveShadow = true;
     this.boardGroup.add(boardMesh);
 
     // Sculpted black EVA traction pad with raised tail kick wedge!
