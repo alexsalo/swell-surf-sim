@@ -1,14 +1,17 @@
 import * as T from 'three';
 import { Reef, Ride, clamp } from './reef';
 const V = T.Vector3;
+const dropCount = 1800;
 const up = new V(0, 1, 0);
 export class Rider {
   root = new T.Group();
   body = new T.Group();
   bones = Array.from({ length: 14 }, () => new T.Bone());
   skin?: T.SkinnedMesh;
-  trail = new Float32Array(1800);
-  speeds = new Float32Array(1800);
+  trail = new Float32Array(dropCount * 3);
+  speeds = new Float32Array(dropCount * 3);
+  ages = new T.BufferAttribute(new Float32Array(dropCount).fill(2), 1);
+  pixelScale = { value: 1 };
   drops: T.Points;
   cursor = 0;
   splash = false;
@@ -52,9 +55,12 @@ export class Rider {
     const uv = board.attributes.uv;
     for (let i = 0; i < pos.count; i++)
       uv.setXY(i, 0.5 + pos.getX(i) * 0.5, 0.5 + pos.getZ(i) * 1.8);
-    this.root.add(
-      new T.Mesh(board, new T.MeshStandardMaterial({ map, roughness: 0.26 })),
+    const surfboard = new T.Mesh(
+      board,
+      new T.MeshStandardMaterial({ map, roughness: 0.26 }),
     );
+    surfboard.layers.enable(1);
+    this.root.add(surfboard);
     fetch('/surfer.bin')
       .then((res) => res.arrayBuffer())
       .then((data) => {
@@ -91,8 +97,13 @@ export class Rider {
         geo.computeVertexNormals();
         const skin = (this.skin = new T.SkinnedMesh(
           geo,
-          new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.44 }),
+          new T.MeshStandardMaterial({
+            vertexColors: true,
+            color: 0xdeddd9,
+            roughness: 0.32,
+          }),
         ));
+        skin.layers.enable(1);
         skin.frustumCulled = false;
         skin.add(...this.bones);
         skin.bind(
@@ -106,14 +117,34 @@ export class Rider {
       });
     const g = new T.BufferGeometry();
     g.setAttribute('position', this.spray);
+    g.setAttribute('age', this.ages);
     this.trail.fill(-100);
     const drops = (this.drops = new T.Points(
       g,
       new T.ShaderMaterial({
         transparent: true,
         depthWrite: false,
-        vertexShader: `void main(){vec4 p=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*p;gl_PointSize=clamp((75.+125.*fract(float(gl_VertexID)*.618))/-p.z,1.,32.);}`,
-        fragmentShader: `void main(){gl_FragColor=vec4(.96,.99,1.,.52*(1.-smoothstep(.05,.5,length(gl_PointCoord-.5))));}`,
+        uniforms: { pixelScale: this.pixelScale },
+        vertexShader: `
+          uniform float pixelScale;
+          attribute float age;
+          varying float opacity;
+          void main(){
+            vec4 p=modelViewMatrix*vec4(position,1.);
+            gl_Position=projectionMatrix*p;
+            float seed=fract(float(gl_VertexID)*.618034);
+            float mist=step(.79,seed);
+            float size=mix(31.+66.*seed,260.+age*980.,mist);
+            gl_PointSize=clamp(pixelScale*size/max(1.,-p.z),1.,96.);
+            opacity=mix(.75,.125,mist)*(1.-smoothstep(.08,.48+seed*.15,age));
+            if(opacity<.001)gl_Position=vec4(2.,2.,2.,1.);
+          }`,
+        fragmentShader: `
+          varying float opacity;
+          void main(){
+            float radius=length(gl_PointCoord-.5);
+            gl_FragColor=vec4(.91,.97,1.,opacity*(1.-smoothstep(.02,.5,radius)));
+          }`,
       }),
     ));
     drops.frustumCulled = false;
@@ -283,13 +314,17 @@ export class Rider {
 
     const tail = b.position.clone().addScaledVector(forward, -0.68);
     const power = b.rebound > 0 ? 1.6 : Math.abs(lean);
+    this.ages.needsUpdate = true;
     for (let i = 0; i < this.trail.length; i += 3) {
+      if (this.ages.array[i / 3] > 0.66) continue;
+      this.ages.array[i / 3] += dt;
       this.speeds[i + 1] -= dt * 9.81;
       for (let j = i; j < i + 3; j++) this.trail[j] += this.speeds[j] * dt;
     }
     if (fall > 0.28 && !this.splash) {
       this.splash = true;
-      for (let i = 0; i < 600; i++) {
+      for (let i = 0; i < dropCount; i++) {
+        this.ages.array[i] = 0;
         b.position.toArray(this.trail, i * 3);
         this.trail[i * 3 + 2] += 0.52;
         const a = Math.random() * Math.PI * 2,
@@ -308,8 +343,9 @@ export class Rider {
       this.spray.needsUpdate = true;
       return;
     }
-    for (let k = 0; k < dt * 560 && !b.air; k++) {
-      const i = (this.cursor++ % 600) * 3;
+    for (let k = 0; k < dt * (920 + 820 * power) && !b.air; k++) {
+      const i = (this.cursor++ % dropCount) * 3;
+      this.ages.array[i / 3] = 0;
       tail.toArray(this.trail, i);
       this.trail[i] += Math.random() * 0.36;
       this.trail[i + 2] += Math.random() * 0.22 - 0.11;

@@ -1,3 +1,4 @@
+import { layouts, type Layout, type Quality } from '../config/input';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
@@ -59,6 +60,59 @@ export const App: React.FC = () => {
     };
   }, [initial]);
 
+  const [layout, setLayout] = useState<Layout>(() => {
+    try {
+      if (localStorage.getItem('swell-layout') === 'classic') return 'classic';
+    } catch {}
+    return 'directional';
+  });
+  const [quality, setQuality] = useState<Quality>(() => {
+    try {
+      const q = localStorage.getItem('swell-quality');
+      if (q === 'native' || q === 'ultra' || q === 'balanced') return q;
+    } catch {}
+    return matchMedia('(pointer: coarse)').matches ? 'balanced' : 'native';
+  });
+  useEffect(() => {
+    const g = gameRef.current;
+    if (!g) return;
+    g.layout = layout;
+    if (g.quality !== quality) {
+      g.quality = quality;
+      g.resize();
+    }
+    try {
+      localStorage.setItem('swell-layout', layout);
+      localStorage.setItem('swell-quality', quality);
+    } catch {}
+  }, [layout, quality]);
+  const { climb, drop, drive, stall } = layouts[layout];
+  const k = isTouchDevice ? 2 : 0;
+  const settings = (
+    <div className="preferences">
+      <label>
+        Controls
+        <select
+          value={layout}
+          onChange={(e) => setLayout(e.target.value as Layout)}
+        >
+          <option value="directional">Directional</option>
+          <option value="classic">Classic</option>
+        </select>
+      </label>
+      <label>
+        Resolution
+        <select
+          value={quality}
+          onChange={(e) => setQuality(e.target.value as Quality)}
+        >
+          <option value="balanced">Balanced</option>
+          <option value="native">Native</option>
+          <option value="ultra">Ultra</option>
+        </select>
+      </label>
+    </div>
+  );
   const spot = hud ? SPOTS[hud.spotId] : SPOTS[initial.spot];
 
   const [copied, setCopied] = useState(false);
@@ -91,9 +145,7 @@ export const App: React.FC = () => {
       window.prompt('Copy session link', url.href);
     }
   };
-  const controls = isTouchDevice
-    ? 'Stick ← drop · → climb · ↑ drive · ↓ stall · Hold Air at the lip'
-    : 'A / D   Drop / climb     W / S   Drive / stall     Space   Paddle / pump / air     P   Trick guide';
+  const controls = `${climb[k]} / ${drop[k]}   Climb / drop     ${drive[k]} / ${stall[k]}   Drive / stall     ${isTouchDevice ? 'Hold Air at the lip' : 'Space   Paddle / pump / air     P   Trick guide'}`;
   return (
     <main>
       <div className="absolute inset-0" ref={canvasHostRef} />
@@ -160,6 +212,7 @@ export const App: React.FC = () => {
                   {hud.skip ? 'Surf now' : 'Paddle out'} <ArrowUpRight />
                 </button>
               </footer>
+              {settings}
               <small>{controls}</small>
             </article>
           ) : (
@@ -267,38 +320,38 @@ export const App: React.FC = () => {
                       ],
                       [
                         'Bottom turn',
-                        'A → D',
-                        '← then →',
+                        drop[0] + ' → ' + climb[0],
+                        drop[2] + ' then ' + climb[2],
                         'Drop low, then climb from the trough.',
                       ],
                       [
                         'Snap',
-                        'D',
-                        '→',
+                        climb[0],
+                        climb[2],
                         'Climb to the lip without drive or pump.',
                       ],
                       [
                         'Cutback',
-                        'S + D',
-                        '↘',
+                        stall[0] + ' + ' + climb[0],
+                        layout === 'classic' ? '↘' : '↖',
                         'On the shoulder, stall and climb together mid-face.',
                       ],
                       [
                         'Floater',
-                        'W + D',
+                        drive[0] + ' + ' + climb[0],
                         '↗',
                         'Drive and climb over the crest.',
                       ],
                       [
                         'Air',
-                        'D + Space',
-                        '→ + Air',
+                        climb[0] + ' + Space',
+                        climb[2] + ' + Air',
                         'Hold to launch, then release steering to land.',
                       ],
                       [
                         'Air 360',
-                        'A or D',
-                        '← or →',
+                        drop[0] + ' or ' + climb[0],
+                        drop[2] + ' or ' + climb[2],
                         'After launch, steer one way for a full turn.',
                       ],
                     ].map(([name, key, touch, hint]) => (
@@ -310,10 +363,11 @@ export const App: React.FC = () => {
                     ))}
                   </div>
                   <small>
-                    {isTouchDevice
-                      ? '↑ Drive · ↓ Stall · ← Drop · → Climb'
-                      : 'W Drive · S Stall · A Drop · D Climb · R New wave · P Resume'}
+                    {drive[k]} Drive · {stall[k]} Stall · {drop[k]} Drop ·{' '}
+                    {climb[k]} Climb
+                    {!isTouchDevice && ' · R New wave · P Resume'}
                   </small>
+                  {settings}
                   {skipSwitch}
                   <button className="go" onClick={() => game?.togglePause()}>
                     Resume

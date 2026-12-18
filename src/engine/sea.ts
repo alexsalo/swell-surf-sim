@@ -1,9 +1,10 @@
+import { capillarySlopes } from './capillary';
 import * as T from 'three';
 import { Reef } from './reef';
 import { SPOTS } from '../config/spots';
 const common = `
 uniform float travel, tahiti,maui,clockTime;
-uniform vec3 rider;
+uniform vec3 rider,boardAxis;
 uniform vec3 tracks[8];
 uniform sampler2D noiseMap,panorama,coast,foamMap;
 varying vec3 world;
@@ -32,9 +33,9 @@ const vertexShader = `
 varying vec3 world;
 varying vec3 norm;
 varying vec3 data;
-attribute vec3 info;
+attribute vec3 info;varying vec2 ridge;
 void main(){
- world=position;norm=normal;data=info;
+ ridge=vec2(0.);world=position;norm=normal;data=info;
  gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
 }`;
 const water =
@@ -42,6 +43,10 @@ const water =
   `
 varying vec3 norm,data;
 uniform samplerCube coastline;
+uniform sampler2D capillary,figure;
+uniform float shift,wind;
+varying vec2 ridge;
+
 void main(){
  vec3 V=normalize(cameraPosition-world);
  float dist=distance(cameraPosition,world);
@@ -63,29 +68,65 @@ void main(){
  vec2 ripple=texture2D(noiseMap,q/256.).rg-.5;
  ripple+=.54*(texture2D(noiseMap,(q*3.5+travel*.68)/256.).rg-.5);
  ripple+=.34*(texture2D(noiseMap,(q*9.2-travel*.8)/256.).rg-.5);
- vec2 slope=(swell*.126+ripple*(.104+.19*foamZone))*(1.+maui*.44-tahiti*.21);
- slope+=.064*vec2(sin(uv.y*3.1+swell.x*3.),cos(uv.x*2.75+uv.y*1.7));
+ // Cross-seas and short wind ripples travel at different phase speeds.
+ vec2 st=uv+vec2(.04*ripple.x,.032*ripple.y);
+ vec2 gravity=texture2D(capillary,st*.094+clockTime*vec2(-.116,.087)).rg-.5;
+ vec2 chop=texture2D(capillary,st*.161+clockTime*vec2(.086,-.11)).ba-.5;
+ vec2 small=texture2D(capillary,st*.51+clockTime*vec2(.073,.19)).rg-.5;
+ vec2 slope=(.58*gravity+.5*chop+.32*small+.068*swell+.052*ripple)*(.7+wind*.31);
+ slope+=ripple*.13*foamZone;
  N=normalize(N+vec3(slope.x,-slope.y*N.z,slope.y*N.y));
  vec3 R=reflect(-V,N);
  float edge=pow(1.-clamp(dot(N,V),0.,1.),4.1);
  float veins=fb(uv*vec2(5.2,1.17)+ripple*.87);
  float depth=clamp(.12+veins*.32+world.y*.046,0.,1.);
  vec3 deep=mix(vec3(.008,.072,.11),vec3(.006,.114,.153),tahiti);
- deep=mix(deep,vec3(.015,.054,.129),maui);
+ deep=mix(deep,vec3(.017,.075,.118),maui);
  vec3 body=mix(deep,mix(vec3(.016,.26,.34),vec3(.016,.18,.34),maui),depth);
  vec3 transmission=mix(vec3(.012,.39,.39),vec3(.018,.63,.51),tahiti);
- transmission=mix(transmission,vec3(.036,.25,.39),maui);
+ transmission=mix(transmission,vec3(.04,.30,.37),maui);
  float backlit=.55+.45*max(0.,dot(-sun(),V));
  body+=transmission*(.08+thin*1.08)*(.23+veins)*backlit;
  body+=vec3(.17,.3,.31)*pow(thin,3.)*(veins+.15);
  body*=1.-data.z*.42*(1.-thin);
  body*=1.-.24*breaker*(1.-thin);
  vec3 reflection=mix(deep*1.44,textureCube(coastline,R).rgb,smoothstep(-.08,.18,R.y));
+ // The bright horizon still illuminates the underside of the spilling lip.
+ float horizon=pow(max(0.,1.-abs(R.y-.12)),8.);
+ reflection+=mix(vec3(.38,.18,.095),vec3(.115,.175,.2),max(tahiti,maui))*horizon;
+ // Trace the reflected ray against the rising wall at the rear of
+ // the trough. Sample its optical depth at the intercept to shade the
+ // reflection. This keeps bright open sky out of the wave's shadow.
+ float rayT=(world.z-shift)/max(.05,-R.z);
+ float hitHeight=(world.y+R.y*rayT)/max(.1,ridge.x);
+ float wallHit=smoothstep(.1,.45,-R.z)*(1.-smoothstep(.83,1.11,hitHeight))
+     *(1.-smoothstep(.14,.6,data.x))*step(.1,ridge.x);
+ vec3 bounced=mix(deep*.78,transmission*.86,smoothstep(.02,1.,hitHeight));
+ bounced+=vec3(.18,.22,.24)*smoothstep(.61,.99,hitHeight);
+ bounced=mix(bounced,vec3(.58,.71,.76),1.-smoothstep(-2.,4.,world.x+rayT*R.x));
+ reflection=mix(reflection,bounced,.69*wallHit);
  float facing=clamp(dot(N,V),0.,1.);
  float sheen=pow(1.-facing,1.6);
- vec3 col=mix(body,reflection,.036+.52*edge+.33*sheen);
+ // Backlight passes through less water at a feathering crest.
+ float thickness=max(.0,1.-thin+.15*(veins-.5)+.08*slope.y);
+ vec3 transmitted=exp(-vec3(7.9,3.8,2.7)*thickness);
+ body*=vec3(.78,.83,.89)+.22*transmitted;
+ body+=transmitted*vec3(.088,.14,.12)*thin;
+ vec3 col=mix(body,reflection,.025+.63*edge+.26*sheen);
+ // Intersect the local reflected ray with a small live image of
+ // the board and skinned rider. The short waves break up the silhouette.
+ vec3 rel=world-rider;
+ if(abs(rel.x)<5. && rel.z>0. && rel.z<7. && R.z<-.05){
+   float t=-rel.z/R.z;
+   vec2 hit=rel.xy+t*R.xy;
+   vec2 lookup=(hit+vec2(1.5,.9))/3.;
+   vec4 sampleColor=textureLod(figure,lookup,0.);
+   float visible=(1.-smoothstep(3.,7.,t))*smoothstep(.01,.13,rel.z);
+   vec3 image=sqrt(max(vec3(0.),sampleColor.rgb));
+   col=mix(col,image,visible*sampleColor.a*(.24+.48*edge));
+ }
  float glint=clamp(dot(R,sun()),0.,1.);
- col+=mix(vec3(1.,.78,.49),vec3(.82,.94,1.),maui)*(pow(glint,100.)*.13+pow(glint,960.)*.8+pow(glint,3100.)*1.75);
+ col+=mix(vec3(1.,.78,.49),vec3(.82,.94,1.),maui)*((pow(glint,110.)*.15+pow(glint,1350.)*1.12+pow(glint,5000.)*2.05)*(1.-.9*wallHit));
  // Advect two layers of foam at different speeds. The incoming edge
  // folds into a dense core and leaves a much slower cellular residue.
  vec2 flow=vec2(world.x+travel,world.z-world.y*.74-travel*.39-clockTime*.41);
@@ -100,11 +141,10 @@ void main(){
  float froth=foamZone+.64*smoothstep(1.57,1.9,data.x)*pow(data.z,4.);
  froth+=.21*smoothstep(.47,.72,streak)*wall;
  float wash=(1.-smoothstep(-3.,9.+3.*bend.x,world.x))*(1.-smoothstep(.0,.71,data.x))*smoothstep(-2.9,-.35,data.x);
- wash*=.64+.36*lace;
+ wash*=step(.1,ridge.x)*(.64+.36*lace);
  float lipWash=smoothstep(.71,1.06,data.x)*(.35+.6*veins);
  froth+=lipWash*.33;
  froth+=wash*(.41+.42*lace);
- float wake=0.;
  vec3 delta=world-rider;
  if(delta.x<.42 && delta.x>-10. && abs(delta.z)<8.){
    float trail=0.;
@@ -119,10 +159,16 @@ void main(){
      float strength=exp(-ring*3.)+.36*exp(-r*r);
      if(length(v)<2.)trail=max(trail,strength*(1.-age));
    }
-   wake=trail;froth+=trail*(.7+.54*lace+.34*micro);
+   froth+=trail*(.7+.54*lace+.34*micro);
    col+=vec3(.13,.34,.29)*trail;
  }
- col*=1.-.52*exp(-dot(delta*vec3(1.4,3.,3.),delta*vec3(1.4,3.,3.)));
+ // Rail pressure throws a short fan of bubbles off the tail.
+ float fore=dot(delta,boardAxis);
+ float across=length(delta-boardAxis*fore);
+ float rail=abs(across-(.21-.13*fore+.075*(micro-.5)));
+ float bite=exp(-rail*11.)*smoothstep(-1.36,-.6,fore)*(1.-smoothstep(-.4,.58,fore));
+ froth+=bite*(.65+.44*bubbles);
+ col*=1.-.56*exp(-fore*fore*1.44-across*across*13.);
  float churn=clamp(froth+.29*(micro-.52)+.14*(bubbles-.5),0.,1.);
  float veinsMask=smoothstep(.19,.91,lace*.8+.31*micro);
  float mask=smoothstep(.105,.81,churn)*(.32+veinsMask*.68);
@@ -133,14 +179,24 @@ void main(){
  vec3 foamShadow=mix(vec3(.32,.52,.61),vec3(.38,.54,.74),maui);
  vec3 foamLight=mix(vec3(1.,.93,.84),vec3(.97,1.,1.),max(tahiti,maui));
  float shade=clamp(.57+.32*dot(N,sun())+.27*thin+.3*(micro-.44)+.15*lace,0.,1.);
- vec3 suds=mix(foamShadow,foamLight,shade);
+ // Low-angle light catches the ridges of the foam. Keep small
+ // bubbles shaded in the hollows even when the roller is backlit.
+ shade+=.22*(lace-.5)+.18*(veins-.5)-.12*ridge.y*(1.-thin);
+ vec3 suds=mix(foamShadow,foamLight,clamp(shade,0.,1.));
  col=mix(col,transmission*.72+vec3(.025,.11,.17),.48*churn);
  col=mix(col,suds,mask);
  col+=vec3(.17,.2,.19)*smoothstep(.52,.86,bubbles)*mask;
  float sheet=smoothstep(1.52,1.86,data.x)*data.z;
  col=mix(col,vec3(.74,.91,.93),sheet*(.25+.46*bubbles));
- float haze=1.-exp(-max(dist-25.,0.)*.0032);
- col=mix(col,mix(vec3(.74,.74,.78),vec3(1.,.78,.59),pow(max(dot(-V,sun()),0.),5.)),haze);
+ // Filaments of aerated water streak down the face after the lip.
+ float threads=texture2D(foamMap,flow*vec2(.19,.049)+.018*chop+.012*swell+.046*bend).r;
+ float stream=smoothstep(.56,.94,threads)*smoothstep(.15,.87,data.x);
+ col=mix(col,vec3(.73,.87,.91),stream*(.045+.21*smoothstep(.37,.71,veins)));
+ float underLip=(1.-smoothstep(.05,.82,data.x))*smoothstep(.15,.87,data.z);
+ col*=1.-.22*underLip;
+ float haze=1.-exp(-max(dist-28.,0.)*.005);
+ haze+=.125*smoothstep(54.,105.,dist)*(1.-haze);
+ col=mix(col,mix(mix(vec3(.8,.75,.71),vec3(.57,.72,.85),max(maui,tahiti)),vec3(1.,.78,.59),pow(max(dot(-V,sun()),0.),5.)),haze);
  col+=vec3(1.,.63,.34)*pow(max(0.,dot(-V,sun())),26.)*.12;
  // Fade the last few centimetres into wind-shredded filaments.
  vec2 turbulent=vec2(uv.x*12.,world.y*9.+travel*2.2);
@@ -149,6 +205,9 @@ void main(){
  float sprayEdge=data.x+.092*(strands-.72)+.047*(lace-.5);
  float coverage=1.-smoothstep(1.826,1.893,sprayEdge);
  if(coverage<.02)discard;
+ // Soft highlight roll-off retains the texture in whitewater.
+ vec3 bright=max(col-.77,0.);
+ col=min(col,vec3(.77))+.25*(1.-exp(-bright*4.));
  gl_FragColor=vec4(col,coverage);
 }`;
 // The board samples the same profile and cross-section as the dense GPU sheet.
@@ -184,12 +243,12 @@ vec3 surface(float x,float u,vec4 p){
 `;
 const sheetVertex =
   surfaceShader +
-  `
+  `varying vec2 ridge;
 void main(){
  int i=int(position.z);
  vec4 p=texelFetch(profiles,ivec2(i,0),0);
  float x=position.x,u=position.y;
- world=surface(x,u,p);
+ ridge=vec2(p.x,p.z);world=surface(x,u,p);
  vec4 nextP=texelFetch(profiles,ivec2(min(i+1,512),0),0);
  float s=float(i+1)/256.-1.;
  float nextX=8.+23.*s+142.*s*s*s*s*s*s*s;
@@ -205,7 +264,7 @@ void main(){
 const sprayVertex =
   surfaceShader +
   `
-uniform float clockTime,wind;
+uniform float clockTime,wind,pixelScale;
 varying vec4 parcel;
 float hash(float x){return fract(sin(x*17.21)*17338.267);}
 void main(){
@@ -252,7 +311,7 @@ void main(){
  float amount=impact?smoothstep(.17,1.27,intensity)*(.62+.32*sin(x*2.1+clockTime*3.1)):(.29+.37*intensity)*gust;
  float opacity=amount*smoothstep(.0,.13,age)*(1.-smoothstep(.3,1.,age));
  float radius=mist?(impact?66.:53.)*(.36+age)*(.45+v):1.1+4.4*k;
- gl_PointSize=clamp(radius*scale*min(h/5.,1.38),1.,115.);
+ gl_PointSize=clamp(radius*scale*min(h/5.,1.38)*pixelScale,1.,min(300.,115.*pixelScale));
  parcel=vec4(opacity*(mist?(impact?.45:.22):.69),r,k,age);
 }`;
 const sprayFragment = `
@@ -281,7 +340,24 @@ export class Sea {
   coasts = Object.values(SPOTS).map((s) => new T.TextureLoader().load(s.coast));
   disposeTextures() {
     for (const t of this.coasts) t.dispose();
+    this.figure.dispose();
     this.uniforms.foamMap.value.dispose();
+    this.uniforms.capillary.value.dispose();
+  }
+  figure = new T.WebGLRenderTarget(192, 192);
+  figureCamera = new T.OrthographicCamera(-1.5, 1.5, 2.1, -0.9, 0.05, 8);
+  reflectRider(renderer: T.WebGLRenderer, scene: T.Scene) {
+    const eye = this.figureCamera;
+    eye.layers.set(1);
+    eye.position.copy(this.uniforms.rider.value);
+    eye.position.z += 4;
+    const target = renderer.getRenderTarget();
+    const alpha = renderer.getClearAlpha();
+    renderer.setRenderTarget(this.figure);
+    renderer.setClearAlpha(0);
+    renderer.render(scene, eye);
+    renderer.setRenderTarget(target);
+    renderer.setClearAlpha(alpha);
   }
   captured = '';
   reflect(renderer: T.WebGLRenderer, scene: T.Scene) {
@@ -307,6 +383,9 @@ export class Sea {
     T.FloatType,
   );
   uniforms = {
+    figure: { value: this.figure.texture },
+    capillary: { value: capillarySlopes() },
+    pixelScale: { value: 1 },
     coast: { value: this.coasts[0] },
     foamMap: { value: new T.TextureLoader().load('/foam.webp') },
     maui: { value: 0 },
@@ -325,6 +404,7 @@ export class Sea {
     tracks: {
       value: Array.from({ length: 8 }, () => new T.Vector3(0, -100, 0)),
     },
+    boardAxis: { value: new T.Vector3(1, 0, 0) },
     rider: { value: new T.Vector3(0, -100, 0) },
     travel: { value: 0 },
     tahiti: { value: 0 },
@@ -422,14 +502,14 @@ export class Sea {
         vertexShader: `
       uniform vec2 swell;
       uniform float shift,travel;
-      varying vec3 world,norm,data;
+      varying vec3 world,norm,data; varying vec2 ridge;
       float sea(vec2 p){
         float d=-p.y+shift+.6*sin(p.x*.12);
         float h=swell.x*exp(-pow(abs(d-41.)*.076,2.))+swell.y*exp(-pow(abs(d-84.)*.062,2.));
         return h*(.98+.07*sin(.16*p.x))+.09*sin(p.y*1.6+p.x*.34+travel)+.12*sin(p.y*.62-p.x*.52);
       }
       void main(){
-        world=position;
+        ridge=vec2(0.);world=position;
         world.z+=shift;
         world.y=sea(world.xz);
         norm=normalize(vec3(world.y-sea(world.xz+vec2(.2,0)),.2,world.y-sea(world.xz+vec2(0,.2))));

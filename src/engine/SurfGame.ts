@@ -1,3 +1,4 @@
+import { axes, resolution, type Quality, type Layout } from '../config/input';
 import * as T from 'three';
 import type { HudSnapshot, SpotId } from '../types';
 import { Reef, Ride, damp } from './reef';
@@ -15,6 +16,8 @@ export class SurfGame {
   sun = new T.DirectionalLight(0xffffff, 3);
   keys = new Set<string>();
 
+  layout: Layout = 'directional';
+  quality: Quality = 'native';
   started = false;
   paused = false;
   muted = false;
@@ -40,7 +43,10 @@ export class SurfGame {
     this.reef.skip = opts.skip;
     host.append(this.renderer.domElement);
     this.sun.position.set(4, 6, -3);
-    this.scene.add(this.sun, new T.HemisphereLight(0xfff6ea, 0x78cace, 1.9));
+    const skyLight = new T.HemisphereLight(0xe4efff, 0x73bfc8, 1.82);
+    this.sun.layers.enable(1);
+    skyLight.layers.enable(1);
+    this.scene.add(this.sun, skyLight);
     this.resize();
     window.addEventListener('resize', this.resize);
     window.addEventListener('keydown', this.key);
@@ -52,11 +58,19 @@ export class SurfGame {
     const w = this.host.clientWidth,
       h = this.host.clientHeight;
     this.renderer.setPixelRatio(
-      Math.min(devicePixelRatio, 2, Math.sqrt(3900000 / (w * h))),
+      Math.min(
+        this.quality === 'ultra'
+          ? Math.max(1.5, devicePixelRatio * 1.25)
+          : devicePixelRatio,
+        Math.sqrt(resolution[this.quality] / Math.max(1, w * h)),
+      ),
     );
     this.renderer.setSize(w, h);
+    this.sea.uniforms.pixelScale.value = this.renderer.domElement.height / 720;
+    this.rider.pixelScale.value = this.sea.uniforms.pixelScale.value;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.paused) this.renderer.render(this.scene, this.camera);
   };
   key = (e: KeyboardEvent) => {
     if (e.repeat) return;
@@ -172,10 +186,12 @@ export class SurfGame {
 
     if (!this.paused) {
       if (this.started) {
-        const held = (a: string, key: string) =>
-          Number(this.keys.has('Arrow' + a) || this.keys.has('Key' + key));
-        const steer = this.stick || held('Right', 'D') - held('Left', 'A');
-        const trim = this.trim || held('Up', 'W') - held('Down', 'S');
+        const [steer, trim] = axes(
+          this.layout,
+          this.keys,
+          this.stick,
+          this.trim,
+        );
         const steps = Math.max(1, Math.ceil(dt * 120));
         const wasWiped = b.wipe > 0;
         for (let i = 0; i < steps; i++)
@@ -191,14 +207,23 @@ export class SurfGame {
         this.tap = false;
         this.rider.update(r, b, dt, this.cut);
       } else r.distance += dt * 2;
-      if (this.started) this.sea.uniforms.rider.value.copy(p);
-      else this.sea.uniforms.rider.value.y = -100;
+      if (this.started) {
+        this.sea.uniforms.rider.value.copy(this.rider.root.position);
+        this.sea.uniforms.boardAxis.value
+          .set(1, 0, 0)
+          .applyQuaternion(this.rider.root.quaternion);
+      } else this.sea.uniforms.rider.value.y = -100;
       this.sun.color.set(r.config.sun);
+      if (r.spot === 'jaws') this.sun.position.set(-6.1, 6.8, -4.7);
+      else if (r.spot === 'teahupoo') this.sun.position.set(8.7, 3.6, -4.2);
+      else this.sun.position.set(4.1, 1.6, -9.2);
       this.sea.update(r, dt);
       this.sea.reflect(this.renderer, this.scene);
     }
     this.rider.root.visible = this.started;
     this.rider.drops.visible = this.started;
+    if (this.started && !this.paused)
+      this.sea.reflectRider(this.renderer, this.scene);
 
     // Shore-mounted long lens: pan across the wall with a constant azimuth.
     const h = r.height;
