@@ -112,7 +112,7 @@ export class Rider {
       new T.ShaderMaterial({
         transparent: true,
         depthWrite: false,
-        vertexShader: `void main(){vec4 p=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*p;gl_PointSize=clamp(227./-p.z,1.,46.);}`,
+        vertexShader: `void main(){vec4 p=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*p;gl_PointSize=clamp((75.+125.*fract(float(gl_VertexID)*.618))/-p.z,1.,32.);}`,
         fragmentShader: `void main(){gl_FragColor=vec4(.96,.99,1.,.52*(1.-smoothstep(.05,.5,length(gl_PointCoord-.5))));}`,
       }),
     ));
@@ -316,7 +316,7 @@ export class Rider {
       this.speeds.set(
         [
           -r.peel + Math.random() * 3,
-          Math.random() * (1.3 + power * 4.4),
+          Math.random() * (0.96 + power * 5.1),
           Math.random() * 2 - 1 + lean * 3,
         ],
         i,

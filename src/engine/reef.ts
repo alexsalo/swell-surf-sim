@@ -1,3 +1,5 @@
+import { SPOTS } from '../config/spots.ts';
+import type { SpotId } from '../types';
 import { Vector3, MathUtils } from 'three';
 
 export const { clamp, smoothstep, damp } = MathUtils;
@@ -6,37 +8,50 @@ const { sin, cos, PI } = Math;
 // u measures travel across the face. Above 1 the sheet rolls over the rider.
 export class Reef {
   distance = 0;
-  tahiti = false;
+  spot: SpotId = 'uluwatu';
+  skip = false;
+  get config() {
+    return SPOTS[this.spot];
+  }
+  nextHeight() {
+    return this.config.min + Math.random() * this.config.range;
+  }
+  select(spot: SpotId) {
+    this.spot = spot;
+    this.swell = [this.nextHeight(), this.nextHeight()];
+    this.height = this.config.min + this.config.range * 0.52;
+    this.distance = this.shift = 0;
+    this.seed = 0;
+  }
   height = 6.5;
   shift = 0;
   seed = 0;
   swell = [5, 7];
   get peel() {
-    return 7 + this.height * 0.7;
+    return this.config.peel + this.height * 0.7;
   }
   newSet() {
     this.seed = Math.random() * 200;
     this.distance = 0;
     this.height = this.swell.shift()!;
-    this.swell.push(5.1 + Math.random() * 3.2);
-    this.shift = -48;
+    this.swell.push(this.nextHeight());
+    this.shift = this.skip ? 0 : -48;
   }
   profile(x: number) {
     const d = x + this.distance;
-    const pulse = 0.095 * sin(d * 0.066 + this.seed) + 0.045 * cos(d * 0.124);
-    const broken = 1 - smoothstep(x, -6, 3);
+    const c = this.config;
+    const peak = sin(0.07 * d + this.seed);
+    const pulse = 0.082 * peak + 0.04 * cos(0.124 * d);
+    const broken = 1 - smoothstep(x, -7, 3 + 1.15 * peak);
     const h =
       this.height *
       (0.38 + 0.62 * smoothstep(this.shift, -42, -9)) *
       (1 + pulse) *
-      (1 - 0.64 * smoothstep(x, 19, 52)) *
+      (1 - 0.64 * smoothstep(x, c.shoulder, 52)) *
       (1 - broken * 0.32);
-    // Let the crest pitch behind the rider, leaving the shoulder exposed.
     const curl =
-      0.13 +
-      (this.tahiti ? 0.81 : 0.7) *
-        (1 - smoothstep(x, -2, 6 + 3 * sin(0.07 * d)));
-    return { x, h, broken, curl, closing: 0, width: h * (1.75 - 0.69 * curl) };
+      c.curl + c.throw * (1 - smoothstep(x, -1, c.reach + peak * 2.4));
+    return { x, h, broken, curl, width: h * (c.width - 0.69 * curl) };
   }
   normal(x: number, u: number, out: Vector3) {
     const p = this.profile(x);
@@ -125,7 +140,14 @@ export class Ride {
   reset(r: Reef) {
     r.newSet();
     Object.assign(this, new Ride(), { position: this.position });
-    this.u = (r.shift + r.profile(this.x).width) / 6;
+    if (r.skip) {
+      this.approach = 0;
+      this.age = 0.65;
+      this.u = 0.59;
+      this.angle = -0.42;
+      this.speed = r.peel + 1.8;
+      this.move('Free surf');
+    } else this.u = (r.shift + r.profile(this.x).width) / 6;
     this.place(r);
   }
   move(name: string) {
@@ -205,9 +227,9 @@ export class Ride {
       this.rotation = clamp(this.rotation + steer * dt * 1.22, -1, 1);
       this.spin = this.rotation * 2 * PI;
       if (!this.flight) {
-        if (Math.abs(this.rotation) > 0.24 && Math.abs(this.rotation) < 0.79)
+        if (Math.abs(this.rotation) > 0.36 && Math.abs(this.rotation) < 0.64)
           this.fall();
-        else this.move(Math.abs(this.rotation) >= 0.79 ? 'Air 360' : 'Air');
+        else this.move(Math.abs(this.rotation) >= 0.64 ? 'Air 360' : 'Air');
         this.spin = 0;
       }
     } else if (this.float > 0) {
@@ -268,8 +290,11 @@ export class Ride {
       }
       if (this.u < 0.055) {
         this.u = 0.055;
-        if (steer < -0.6) this.danger += dt;
-        else {
+        if (steer < -0.9) {
+          this.danger += dt;
+          this.angle = damp(this.angle, 0, 14, dt);
+          if (this.danger > 1.15) this.move('Turn up the face');
+        } else {
           this.danger = 0;
           this.angle = damp(this.angle, 0.24, 7, dt);
         }
@@ -293,9 +318,27 @@ export class Ride {
     const assisted = loss < 0 && trim > -0.5 && this.danger === 0;
     this.x +=
       dt * (this.turn > 0 ? 3.7 * along : assisted ? loss * 0.39 : loss);
-    if (this.x < 7 && trim > -0.5) this.x += dt * (7 - this.x) * 1.4;
-    if (this.x < 2.6 || this.danger > 0.78 || this.x > 33) this.fall();
-    this.x = clamp(this.x, 2.5, 33);
+    // Protect ordinary turns near the foam and slow the board on the flats.
+    // Only a deliberate prolonged stall, dive or sideways landing loses the wave.
+    if (
+      this.x < 7 &&
+      (trim > -0.8 ||
+        this.u < 0.18 ||
+        this.u > 0.72 ||
+        this.turn > 0 ||
+        this.rebound > 0 ||
+        this.flight > 0 ||
+        this.float > 0)
+    ) {
+      this.x += dt * (7 - this.x) * 2.9;
+      this.x = Math.max(4.2, this.x);
+    }
+    if (this.x > 25) {
+      this.x -= dt * (this.x - 25) * 2.4;
+      this.speed = damp(this.speed, r.peel, 3, dt);
+    }
+    if (this.x < 2.4 || this.danger > 2.15) this.fall();
+    this.x = clamp(this.x, 2.4, 29);
     this.place(r);
     this.beat = damp(
       this.beat,

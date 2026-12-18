@@ -12,6 +12,7 @@ export class SurfGame {
   ride = new Ride();
   sea = new Sea(this.scene);
   rider = new Rider(this.scene);
+  sun = new T.DirectionalLight(0xffffff, 3);
   keys = new Set<string>();
 
   started = false;
@@ -32,15 +33,14 @@ export class SurfGame {
   filter?: BiquadFilterNode;
   constructor(
     private host: HTMLElement,
-    opts: { spot: SpotId },
+    opts: { spot: SpotId; skip: boolean },
     private emit: (s: HudSnapshot) => void,
   ) {
-    this.reef.tahiti = opts.spot === 'teahupoo';
-    this.reef.swell = [5.6 + Math.random() * 2, 5.5 + Math.random() * 2.5];
+    this.reef.select(opts.spot);
+    this.reef.skip = opts.skip;
     host.append(this.renderer.domElement);
-    const sun = new T.DirectionalLight(0xffd6a4, 3);
-    sun.position.set(4, 6, -3);
-    this.scene.add(sun, new T.HemisphereLight(0xfff6ea, 0x78cace, 1.9));
+    this.sun.position.set(4, 6, -3);
+    this.scene.add(this.sun, new T.HemisphereLight(0xfff6ea, 0x78cace, 1.9));
     this.resize();
     window.addEventListener('resize', this.resize);
     window.addEventListener('keydown', this.key);
@@ -64,6 +64,7 @@ export class SurfGame {
       if (e.code === 'Enter' && e.target === document.body) this.startSession();
       return;
     }
+    if (this.paused && e.code !== 'KeyP' && e.code !== 'Escape') return;
     if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
     this.keys.add(e.code);
     if (this.audio?.state === 'suspended') void this.audio.resume();
@@ -88,7 +89,16 @@ export class SurfGame {
     if (v) this.tap = true;
   }
   setSpot(s: SpotId) {
-    this.reef.tahiti = s === 'teahupoo';
+    this.reef.select(s);
+    this.cut = true;
+    this.sync();
+  }
+  toggleSkip() {
+    this.reef.skip = !this.reef.skip;
+    try {
+      localStorage.setItem('swell-skip', this.reef.skip ? '1' : '0');
+    } catch {}
+    if (this.reef.skip && this.started && this.ride.paddling) this.nextWave();
     this.sync();
   }
   togglePause() {
@@ -103,6 +113,8 @@ export class SurfGame {
   }
   returnToMenu() {
     this.started = this.paused = false;
+    this.reef.select(this.reef.spot);
+    this.blur();
     this.cut = true;
     this.sync();
   }
@@ -123,7 +135,8 @@ export class SurfGame {
   }
   sync() {
     const q = new URLSearchParams({
-      spot: this.reef.tahiti ? 'teahupoo' : 'uluwatu',
+      spot: this.reef.spot,
+      skip: this.reef.skip ? '1' : '0',
 
       mode: 'freesurf',
     });
@@ -180,7 +193,8 @@ export class SurfGame {
       } else r.distance += dt * 2;
       if (this.started) this.sea.uniforms.rider.value.copy(p);
       else this.sea.uniforms.rider.value.y = -100;
-      this.sea.update(r);
+      this.sun.color.set(r.config.sun);
+      this.sea.update(r, dt);
       this.sea.reflect(this.renderer, this.scene);
     }
     this.rider.root.visible = this.started;
@@ -189,23 +203,27 @@ export class SurfGame {
     // Shore-mounted long lens: pan across the wall with a constant azimuth.
     const h = r.height;
     const frame = new T.Vector3(
-      this.started ? p.x + Math.min(1, c.aspect * 0.72) - p.z * 0.15 : 6,
-      this.started ? Math.max(2.25, h * 0.34 + p.y * 0.39) : h * 0.49,
+      this.started ? p.x + Math.min(0.25, c.aspect * 0.2) - p.z * 0.15 : 6,
+      this.started ? Math.max(2.25, h * 0.425 + p.y * 0.33) : h * 0.565,
       this.started ? p.z * 0.48 : 3,
     );
     if (!this.paused)
       this.focus.lerp(frame, this.cut ? 1 : 1 - Math.exp(-dt * 4.6));
-    c.position.copy(this.focus).add(new T.Vector3(11, 3.8, 34));
+    c.position.copy(this.focus).add(new T.Vector3(11, 3.1, 34));
     c.lookAt(this.focus);
     this.zoom = damp(
       this.zoom,
-      this.started ? (b.paddling ? 22 : 14 + h * 0.6) : 24,
+      this.started
+        ? b.paddling
+          ? 22 + (h - 6) * 0.85
+          : 12.8 + h * 1.28
+        : 22 + h * 0.68,
       2.5,
       dt,
     );
     c.fov = this.zoom + Math.max(0, 1 - c.aspect) * 13;
     c.updateProjectionMatrix();
-    this.cut = false;
+    if (!this.paused) this.cut = false;
     if (this.audio) {
       this.gain!.gain.setTargetAtTime(
         this.muted || this.paused || !this.started
@@ -229,7 +247,8 @@ export class SurfGame {
       this.emit({
         started: this.started,
         paused: this.paused,
-        spotId: r.tahiti ? 'teahupoo' : 'uluwatu',
+        spotId: r.spot,
+        skip: r.skip,
         muted: this.muted,
         phase: b.wipe
           ? b.miss
@@ -265,7 +284,7 @@ export class SurfGame {
     });
     this.sea.environment.dispose();
     this.sea.profiles.dispose();
-    this.sea.uniforms.coast.value.dispose();
+    this.sea.disposeTextures();
     this.sea.uniforms.panorama.value.dispose();
     this.rider.skin?.skeleton.dispose();
     this.rider.root.removeFromParent();

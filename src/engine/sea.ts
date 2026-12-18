@@ -1,14 +1,15 @@
 import * as T from 'three';
-import { Reef, smoothstep } from './reef';
+import { Reef } from './reef';
+import { SPOTS } from '../config/spots';
 const common = `
-uniform float travel, tahiti;
+uniform float travel, tahiti,maui,clockTime;
 uniform vec3 rider;
 uniform vec3 tracks[8];
-uniform sampler2D noiseMap,panorama,coast;
+uniform sampler2D noiseMap,panorama,coast,foamMap;
 varying vec3 world;
 float n(vec2 p){return texture2D(noiseMap,p/256.).r;}
 float fb(vec2 p){return .51*n(p)+.27*n(p*2.11)+.14*n(p*4.36)+.08*n(p*9.12);}
-vec3 sun(){return normalize(mix(vec3(.78,.122,-.59),vec3(.96,.18,-.22),tahiti));}
+vec3 sun(){return normalize(mix(mix(vec3(.41,.16,-.92),vec3(.87,.36,-.42),tahiti),vec3(-.61,.68,-.47),maui));}
 vec3 sky(vec3 d){
   float h=max(.001,d.y);
   vec3 horizon=mix(vec3(1.,.69,.52),vec3(.88,.79,.72),tahiti);
@@ -21,7 +22,9 @@ vec3 sky(vec3 d){
   vec3 warm=mix(vec3(1.14,.85,.72),vec3(.84,.97,1.12),smoothstep(.0,.49,h));
   c=mix(c,photo*warm,.85*smoothstep(.0,.026,h)*step(.02,photo.r));
   c+=vec3(1.,.76,.47)*(.34*pow(s,45.)+1.6*smoothstep(.99982,.99996,s));
-  vec2 plate=vec2(.5+atan(d.x,-d.z)*.84+.19,.276+d.y*2.24);
+  float offset=mix(.68,.69,tahiti);
+  float waterline=mix(.231,.276,tahiti)-.056*maui;
+  vec2 plate=vec2(offset+atan(d.x,-d.z)*.74,waterline+d.y*mix(4.25-1.27*maui,2.75,tahiti));
   float frame=smoothstep(.0,.06,min(plate.x,1.-plate.x))*smoothstep(-.14,-.01,d.y)*(1.-smoothstep(.9,1.,plate.y));
   return mix(c,texture2D(coast,plate).rgb,frame);
 }`;
@@ -43,38 +46,65 @@ void main(){
  vec3 V=normalize(cameraPosition-world);
  float dist=distance(cameraPosition,world);
  // Advect the short waves along the face, including the vertical wall.
- vec2 uv=vec2(world.x+travel,world.z-world.y*.87-travel*.34);
+ // Bend the surface coordinates with the water rather than projecting
+ // vertical streaks onto the face. Keep fine detail moving at the trough.
+ vec2 uv=vec2(world.x+travel,world.z-world.y*.87-travel*.31-clockTime*.36);
+ uv.x+=.23*sin(world.y*.91+travel*.29+world.x*.36)+.17*cos(uv.y*.91+clockTime);
+ uv+=.48*(texture2D(noiseMap,uv*.0016).rg-.5);
+ float foamZone=clamp(data.y,0.,1.);
+ float breaker=1.-smoothstep(-4.,6.,world.x);
  vec3 N=normalize(norm);
  if(dot(N,V)<0.) N=-N;
  float thin=smoothstep(.42,1.13,data.x);
  float wall=smoothstep(.08,.7,data.x);
  vec2 swell=texture2D(noiseMap,uv*vec2(.92,2.4)/256.).rg-.5;
- vec2 q=uv*mix(vec2(2.8,10.),vec2(9.,2.6),wall)+swell*1.6;
+ vec2 q=uv*mix(vec2(3.2,7.),vec2(5.6,2.9),wall)+swell*1.6;
+ q+=vec2(uv.y*.85,-uv.x*.6);
  vec2 ripple=texture2D(noiseMap,q/256.).rg-.5;
  ripple+=.54*(texture2D(noiseMap,(q*3.5+travel*.68)/256.).rg-.5);
  ripple+=.34*(texture2D(noiseMap,(q*9.2-travel*.8)/256.).rg-.5);
- vec2 slope=swell*.16+ripple*(.132+.19*data.y);
+ vec2 slope=(swell*.126+ripple*(.104+.19*foamZone))*(1.+maui*.44-tahiti*.21);
+ slope+=.064*vec2(sin(uv.y*3.1+swell.x*3.),cos(uv.x*2.75+uv.y*1.7));
  N=normalize(N+vec3(slope.x,-slope.y*N.z,slope.y*N.y));
  vec3 R=reflect(-V,N);
  float edge=pow(1.-clamp(dot(N,V),0.,1.),4.1);
  float veins=fb(uv*vec2(5.2,1.17)+ripple*.87);
  float depth=clamp(.12+veins*.32+world.y*.046,0.,1.);
- vec3 body=mix(vec3(.009,.055,.115),vec3(.015,.225,.38),depth);
- vec3 transmission=mix(vec3(.016,.27,.34),vec3(.045,.59,.55),tahiti);
- body+=transmission*(.22+thin*.92)*(.27+veins);
- body+=vec3(.19,.33,.32)*pow(thin,3.)*(veins+.15);
- body*=1.-data.z*.39*(1.-thin);
- vec3 reflection=mix(vec3(.055,.22,.29),textureCube(coastline,R).rgb,smoothstep(-.16,.12,R.y));
+ vec3 deep=mix(vec3(.008,.072,.11),vec3(.006,.114,.153),tahiti);
+ deep=mix(deep,vec3(.015,.054,.129),maui);
+ vec3 body=mix(deep,mix(vec3(.016,.26,.34),vec3(.016,.18,.34),maui),depth);
+ vec3 transmission=mix(vec3(.012,.39,.39),vec3(.018,.63,.51),tahiti);
+ transmission=mix(transmission,vec3(.036,.25,.39),maui);
+ float backlit=.55+.45*max(0.,dot(-sun(),V));
+ body+=transmission*(.08+thin*1.08)*(.23+veins)*backlit;
+ body+=vec3(.17,.3,.31)*pow(thin,3.)*(veins+.15);
+ body*=1.-data.z*.42*(1.-thin);
+ body*=1.-.24*breaker*(1.-thin);
+ vec3 reflection=mix(deep*1.44,textureCube(coastline,R).rgb,smoothstep(-.08,.18,R.y));
  float facing=clamp(dot(N,V),0.,1.);
  float sheen=pow(1.-facing,1.6);
  vec3 col=mix(body,reflection,.036+.52*edge+.33*sheen);
- float glint=max(dot(R,sun()),0.);
- col+=vec3(1.,.78,.49)*(pow(glint,80.)*.23+pow(glint,740.)*1.28+pow(glint,3100.)*3.);
- float lace=fb(uv*3.1+2.8*ripple+veins);
+ float glint=clamp(dot(R,sun()),0.,1.);
+ col+=mix(vec3(1.,.78,.49),vec3(.82,.94,1.),maui)*(pow(glint,100.)*.13+pow(glint,960.)*.8+pow(glint,3100.)*1.75);
+ // Advect two layers of foam at different speeds. The incoming edge
+ // folds into a dense core and leaves a much slower cellular residue.
+ vec2 flow=vec2(world.x+travel,world.z-world.y*.74-travel*.39-clockTime*.41);
+ vec2 bend=texture2D(noiseMap,flow*.0035).rg-.5;
+ vec2 warped=flow+.52*bend+.09*swell;
+ float lace=texture2D(foamMap,warped*vec2(.114,.144)).r;
+ float micro=texture2D(foamMap,vec2(warped.y,-warped.x)*.31+clockTime*.037).r;
  float bubbles=n(uv*76.+slope*12.);
- float streak=fb(uv*vec2(14.,1.7)+veins*3.);
- float froth=data.y+.61*smoothstep(1.67,1.92,data.x)*pow(data.z,5.);
- froth+=.23*smoothstep(.53,.72,streak)*wall+.12*(bubbles-.5);
+ float streak=fb(uv*vec2(12.,1.6)+veins*3.);
+ float fine=n(uv*vec2(28.,3.3)+swell*2.);
+ col+=vec3(.075,.099,.112)*wall*smoothstep(.67,.93,fine)*(.28+.72*thin);
+ float froth=foamZone+.64*smoothstep(1.57,1.9,data.x)*pow(data.z,4.);
+ froth+=.21*smoothstep(.47,.72,streak)*wall;
+ float wash=(1.-smoothstep(-3.,9.+3.*bend.x,world.x))*(1.-smoothstep(.0,.71,data.x))*smoothstep(-2.9,-.35,data.x);
+ wash*=.64+.36*lace;
+ float lipWash=smoothstep(.71,1.06,data.x)*(.35+.6*veins);
+ froth+=lipWash*.33;
+ froth+=wash*(.41+.42*lace);
+ float wake=0.;
  vec3 delta=world-rider;
  if(delta.x<.42 && delta.x>-10. && abs(delta.z)<8.){
    float trail=0.;
@@ -89,18 +119,27 @@ void main(){
      float strength=exp(-ring*3.)+.36*exp(-r*r);
      if(length(v)<2.)trail=max(trail,strength*(1.-age));
    }
-   froth+=trail*(.64+lace+.36*bubbles);
+   wake=trail;froth+=trail*(.7+.54*lace+.34*micro);
    col+=vec3(.13,.34,.29)*trail;
  }
  col*=1.-.52*exp(-dot(delta*vec3(1.4,3.,3.),delta*vec3(1.4,3.,3.)));
- float mask=smoothstep(.635,.82,lace*.82+froth*.91);
- float spindrift=smoothstep(.58,.76,lace*.54+streak*.46)*smoothstep(.45,.99,data.x);
- col+=vec3(.42,.62,.66)*spindrift;
- col+=vec3(.24,.32,.34)*smoothstep(.72,.95,bubbles)*smoothstep(.06,.47,froth);
- col=mix(col,mix(vec3(.36,.58,.69),vec3(1.,.99,.96),lace+.24*N.y+.22*bubbles),mask);
+ float churn=clamp(froth+.29*(micro-.52)+.14*(bubbles-.5),0.,1.);
+ float veinsMask=smoothstep(.19,.91,lace*.8+.31*micro);
+ float mask=smoothstep(.105,.81,churn)*(.32+veinsMask*.68);
+ mask=max(mask,smoothstep(.4,.91,churn+.24*lace));
+ mask=max(mask,.68*veinsMask*wash);
+ float ribbons=smoothstep(.54,.89,streak)*smoothstep(.43,1.,data.x);
+ col+=vec3(.19,.39,.43)*ribbons;
+ vec3 foamShadow=mix(vec3(.32,.52,.61),vec3(.38,.54,.74),maui);
+ vec3 foamLight=mix(vec3(1.,.93,.84),vec3(.97,1.,1.),max(tahiti,maui));
+ float shade=clamp(.57+.32*dot(N,sun())+.27*thin+.3*(micro-.44)+.15*lace,0.,1.);
+ vec3 suds=mix(foamShadow,foamLight,shade);
+ col=mix(col,transmission*.72+vec3(.025,.11,.17),.48*churn);
+ col=mix(col,suds,mask);
+ col+=vec3(.17,.2,.19)*smoothstep(.52,.86,bubbles)*mask;
  float sheet=smoothstep(1.52,1.86,data.x)*data.z;
  col=mix(col,vec3(.74,.91,.93),sheet*(.25+.46*bubbles));
- float haze=1.-exp(-dist*.0024);
+ float haze=1.-exp(-max(dist-25.,0.)*.0032);
  col=mix(col,mix(vec3(.74,.74,.78),vec3(1.,.78,.59),pow(max(dot(-V,sun()),0.),5.)),haze);
  col+=vec3(1.,.63,.34)*pow(max(0.,dot(-V,sun())),26.)*.12;
  // Fade the last few centimetres into wind-shredded filaments.
@@ -112,9 +151,8 @@ void main(){
  if(coverage<.02)discard;
  gl_FragColor=vec4(col,coverage);
 }`;
-// Per-column profiles from Reef drive a dense GPU sheet; the smaller
-// collision grid samples the same curve on the CPU.
-const sheetVertex = `
+// The board samples the same profile and cross-section as the dense GPU sheet.
+const surfaceShader = `
 uniform sampler2D profiles;uniform float shift;
 uniform float travel;
 varying vec3 world,norm,data;
@@ -124,12 +162,17 @@ vec3 surface(float x,float u,vec4 p){
  float t=max(u-1.,0.)*(.32+.68*curl*curl);
  float arc=3.54*t;
  float y=h*(1.-cos(a))*(1.-.32*curl);
- float z=h*(1.75-.69*curl)*(1.-sin(a))-min(u,0.)*6.;
- y+=h*(.32*curl*sin(arc)-.55*t*t*(1.-curl)-.81*curl*t*t*t*t-p.w*smoothstep(0.,.43,t)*.81);
- z+=h*(.54*curl*(1.-cos(arc))-.78*t*(1.-curl)*(1.-curl)-p.w*smoothstep(0.,.75,t)*.45);
+ float z=h*(p.w-.69*curl)*(1.-sin(a))-min(u,0.)*6.;
+ y+=h*(.32*curl*sin(arc)-.55*t*t*(1.-curl)-.81*curl*t*t*t*t);
+ z+=h*(.54*curl*(1.-cos(arc))-.78*t*(1.-curl)*(1.-curl));
  float d=x+travel;
  float n=sin(d*1.7+z*2.3)+.48*sin(d*3.8-z*4.6)+.24*cos(d*7.8+z*9.);
  float foam=broken*smoothstep(-.35,.64,u);
+ // Traveling lobes on the collapsed portion of the face.
+ float roller=broken*smoothstep(-.34,.18,u)*(1.-smoothstep(.82,1.28,u));
+ float fold=.42*sin(d*2.1+u*16.-travel*.69)+.21*cos(4.5*d+u*23.+travel*.31)+.14*sin(d*8.-u*53.);
+ y+=roller*h*(.11+.099*fold);
+ z+=roller*h*(.09+.08*fold);
  z+=foam*h*(.65+.105*n)+.035*sin(d*.62);
  y+=n*(.015+.12*foam+.066*t*t)+(.12*sin(.56*z+travel*.47+x*.16)+.06*sin(z*1.44-d*.32))*(1.-smoothstep(-1.,.15,u));
  float fall=smoothstep(1.52,1.9,u)*curl;
@@ -138,6 +181,10 @@ vec3 surface(float x,float u,vec4 p){
  z+=fall*(.012*finger+.012*n);
  return vec3(x,y,z+shift);
 }
+`;
+const sheetVertex =
+  surfaceShader +
+  `
 void main(){
  int i=int(position.z);
  vec4 p=texelFetch(profiles,ivec2(i,0),0);
@@ -149,9 +196,79 @@ void main(){
  vec3 along=surface(nextX,u,nextP)-world;
  vec3 across=surface(x,u+.003,p)-world;
  norm=normalize(cross(along,across));
- float foam=.22*smoothstep(.87,1.04,u)*(1.-smoothstep(1.04,1.2,u))+.19*p.y*smoothstep(1.34,1.82,u)+p.z*smoothstep(-1.,.35,u)+.34*smoothstep(.94,1.13,u)*(1.-smoothstep(1.13,1.38,u));
+ float foam=.37*smoothstep(.87,1.04,u)*(1.-smoothstep(1.04,1.2,u))+.19*p.y*smoothstep(1.34,1.82,u)+p.z*smoothstep(-1.,.35,u)+.34*smoothstep(.94,1.13,u)*(1.-smoothstep(1.13,1.38,u));
  data=vec3(u,foam,p.y);
  gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
+}`;
+// Each spray parcel starts on the actual pitching sheet. Larger, denser
+// billows form at the impact line. Offshore wind carries fine droplets away.
+const sprayVertex =
+  surfaceShader +
+  `
+uniform float clockTime,wind;
+varying vec4 parcel;
+float hash(float x){return fract(sin(x*17.21)*17338.267);}
+void main(){
+ float id=float(gl_VertexID)+1.;
+ float r=hash(id+.18),k=hash(id+79.),v=hash(id*1.71);
+ bool impact=id<5100.;
+ bool mist=k>.56;
+ float lifetime=impact?1.34:1.05;
+ float age=fract(clockTime/lifetime+hash(id+2.));
+ float seconds=age*lifetime;
+ // Sample the profile LUT in the central, almost linear part of the grid.
+ float x=impact?mix(-9.,5.,r):mix(-8.,25.,r);
+ x-=seconds*(impact?2.6:3.8);
+ float s=clamp((x-8.)/23.,-.65,.65);
+ for(int j=0;j<4;j++){
+   float s6=s*s*s*s*s*s;
+   s-=(8.+23.*s+142.*s*s6-x)/(23.+994.*s6);
+ }
+ float column=256.+256.*s;
+ int i=int(column);
+ vec4 p=mix(texelFetch(profiles,ivec2(i,0),0),texelFetch(profiles,ivec2(i+1,0),0),fract(column));
+ float h=p.x;
+ float intensity=smoothstep(.28,.93,p.y)+.68*p.z;
+ float gust=.74+.26*sin(1.14*x+clockTime*2.6)+.14*cos(x*3.2-clockTime);
+ float scatter=hash(id+61.);
+ vec3 pos;
+ if(impact){
+   // Spray, entrained air and aerated wash along the collapsed wall.
+   float level=.035+.86*scatter*scatter;
+   pos=surface(x,level,p);
+   pos.z+=h*(.035+.29*age+.13*v)*intensity;
+   pos.y+=h*(.34+.57*v)*age*(1.-age)-h*age*age*.49;
+   pos.x+=age*(v-.3)*2.3;
+ }else{
+   pos=surface(x,1.+p.y*.31,p);
+   float speed=(.61+intensity*.42)*wind*gust;
+   pos.y+=speed*seconds*(1.9+v*3.6)-2.65*seconds*seconds;
+   pos.z-=seconds*(1.2+3.2*v)*wind;
+   pos.x-=seconds*wind*(.95+2.7*scatter);
+ }
+ vec4 view=modelViewMatrix*vec4(pos,1.);
+ gl_Position=projectionMatrix*view;
+ float scale=clamp(38./-view.z,.45,2.);
+ float amount=impact?smoothstep(.17,1.27,intensity)*(.62+.32*sin(x*2.1+clockTime*3.1)):(.29+.37*intensity)*gust;
+ float opacity=amount*smoothstep(.0,.13,age)*(1.-smoothstep(.3,1.,age));
+ float radius=mist?(impact?66.:53.)*(.36+age)*(.45+v):1.1+4.4*k;
+ gl_PointSize=clamp(radius*scale*min(h/5.,1.38),1.,115.);
+ parcel=vec4(opacity*(mist?(impact?.45:.22):.69),r,k,age);
+}`;
+const sprayFragment = `
+uniform sampler2D foamMap;
+uniform float tahiti,maui;
+varying vec4 parcel;
+void main(){
+ vec2 local=gl_PointCoord-.5;
+ float d=length(local);
+ if(d>.5||parcel.x<.002)discard;
+ vec2 offset=vec2(parcel.y,parcel.z);
+ float eddy=texture2D(foamMap,offset+local*.22+vec2(.024,-.058)*parcel.w).r;
+ float fade=1.-smoothstep(.05,.51,d+.14*(.48-eddy));
+ float lum=.77+.31*eddy-.23*local.y;
+ vec3 tint=mix(vec3(1.,.928,.856),vec3(.915,.965,1.),max(tahiti,maui));
+ gl_FragColor=vec4(lum*tint,fade*parcel.x*(.36+.85*eddy));
 }`;
 export class Sea {
   // Cache the distant landscape and sky in all directions. The moving
@@ -161,9 +278,16 @@ export class Sea {
     minFilter: T.LinearMipmapLinearFilter,
   });
   capture = new T.CubeCamera(0.1, 500, this.environment);
+  coasts = Object.values(SPOTS).map((s) => new T.TextureLoader().load(s.coast));
+  disposeTextures() {
+    for (const t of this.coasts) t.dispose();
+    this.uniforms.foamMap.value.dispose();
+  }
   captured = '';
   reflect(renderer: T.WebGLRenderer, scene: T.Scene) {
     const key =
+      this.uniforms.maui.value +
+      ':' +
       this.uniforms.tahiti.value +
       ':' +
       this.uniforms.panorama.value.version +
@@ -183,7 +307,11 @@ export class Sea {
     T.FloatType,
   );
   uniforms = {
-    coast: { value: new T.TextureLoader().load('/coast.png') },
+    coast: { value: this.coasts[0] },
+    foamMap: { value: new T.TextureLoader().load('/foam.webp') },
+    maui: { value: 0 },
+    clockTime: { value: 0 },
+    wind: { value: 1 },
     shift: { value: 0 },
     swell: { value: new T.Vector2() },
     profiles: { value: this.profiles },
@@ -210,9 +338,10 @@ export class Sea {
   };
   geo = new T.BufferGeometry();
 
-  plume = new T.BufferAttribute(new Float32Array(3600 * 3), 3);
-  land = new T.Group();
   constructor(scene: T.Scene) {
+    const foam = this.uniforms.foamMap.value;
+    foam.wrapS = foam.wrapT = T.MirroredRepeatWrapping;
+    foam.anisotropy = 4;
     this.uniforms.panorama.value.wrapS = T.RepeatWrapping;
     const tex = this.uniforms.noiseMap.value;
     tex.magFilter = T.LinearFilter;
@@ -221,21 +350,20 @@ export class Sea {
     tex.wrapS = tex.wrapT = T.RepeatWrapping;
     tex.needsUpdate = true;
     const uniforms = this.uniforms;
-    scene.add(
-      new T.Mesh(
-        new T.SphereGeometry(420, 40, 24),
-        new T.ShaderMaterial({
-          uniforms,
-          vertexShader,
-          side: T.BackSide,
-          fragmentShader:
-            common +
-            `
+    const sky = new T.Mesh(
+      new T.SphereGeometry(420, 40, 24),
+      new T.ShaderMaterial({
+        uniforms,
+        vertexShader,
+        side: T.BackSide,
+        fragmentShader:
+          common +
+          `
     void main(){gl_FragColor=vec4(sky(normalize(world-cameraPosition)),1.);}`,
-        }),
-      ),
+      }),
     );
-    scene.children[scene.children.length - 1].layers.enable(2);
+    sky.layers.enable(2);
+    scene.add(sky);
     this.geo.copy(new T.PlaneGeometry(1, 1, 128, 512));
     const grid = this.geo.attributes.position;
     for (let i = 0; i <= 512; i++) {
@@ -264,33 +392,20 @@ export class Sea {
         floor,
         new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader: water }),
       ),
-      this.land,
     );
     const mist = new T.BufferGeometry();
-    mist.setAttribute('position', this.plume);
+    mist.setAttribute(
+      'position',
+      new T.BufferAttribute(new Float32Array(9400 * 3), 3),
+    );
     const spray = new T.Points(
       mist,
       new T.ShaderMaterial({
         transparent: true,
         depthWrite: false,
-        vertexShader: `
-        varying float alpha; varying float seed;
-        void main(){
-          vec4 p=modelViewMatrix*vec4(position,1.);
-          gl_Position=projectionMatrix*p;
-          seed=fract(float(gl_VertexID)*.61803);
-          gl_PointSize=clamp((27.+670.*seed*seed)/-p.z,1.,88.);
-          alpha=(.51-.437*seed)*smoothstep(.2,2.,-p.z);
-        }`,
         uniforms,
-        fragmentShader:
-          common +
-          `
-        varying float alpha; varying float seed;
-        void main(){
-          float density=n(gl_PointCoord*7.+seed*199.);
-          gl_FragColor=vec4(1.,.974,.92,alpha*(.3+1.18*density)*(1.-smoothstep(.04,.48,length(gl_PointCoord-.5))));
-        }`,
+        vertexShader: sprayVertex,
+        fragmentShader: sprayFragment,
       }),
     );
     spray.frustumCulled = false;
@@ -328,7 +443,11 @@ export class Sea {
   }
   lastTravel = 0;
   lastTrail = 0;
-  update(r: Reef) {
+  update(r: Reef, dt: number) {
+    this.uniforms.clockTime.value += dt;
+    this.uniforms.wind.value = r.config.wind;
+    this.uniforms.coast.value = this.coasts[Object.keys(SPOTS).indexOf(r.spot)];
+    this.uniforms.maui.value = Number(r.spot === 'jaws');
     const path = this.uniforms.tracks.value;
     const dx = r.distance - this.lastTravel;
     this.lastTravel = r.distance;
@@ -343,48 +462,18 @@ export class Sea {
       path[0].copy(this.uniforms.rider.value);
     }
     this.uniforms.travel.value = r.distance;
-    this.uniforms.tahiti.value = +r.tahiti;
-    const v = new T.Vector3();
+    this.uniforms.tahiti.value = Number(r.spot === 'teahupoo');
+
     const values = this.profiles.image.data as Float32Array;
     for (let i = 0; i <= 512; i++) {
       const p = r.profile(this.geo.attributes.position.getX(i * 129));
       values[i * 4] = p.h;
       values[i * 4 + 1] = p.curl;
       values[i * 4 + 2] = p.broken;
-      values[i * 4 + 3] = p.closing;
+      values[i * 4 + 3] = r.config.width;
     }
     this.profiles.needsUpdate = true;
     this.uniforms.shift.value = r.shift;
     this.uniforms.swell.value.set(r.swell[0], r.swell[1]);
-    // Recycle along the crest in reef coordinates so the wind carries the
-    // same spray offshore while the breaking point advances.
-    for (let i = 0; i < this.plume.count; i++) {
-      const age = (i * 0.618034 + r.distance * 0.14 + 100) % 1;
-      const x = ((i * 13.348 - (r.distance % 46) + 46) % 46) - 18;
-      const p = r.profile(x);
-      const impact = i % 3 !== 0 && p.curl > 0.66;
-      r.point(
-        p,
-        impact ? 1.82 + Math.sin(i * 9.2) * 0.04 : 1 + p.curl * 0.34,
-        v,
-      );
-      const strength =
-        (0.32 +
-          0.09 * Math.sin(x * 0.7 + r.distance * 0.25) +
-          p.broken +
-          p.curl * 0.65) *
-        Math.min(1.4, p.h / 2.2);
-      const drift = Math.sin(i * 27.16);
-      if (impact) {
-        v.y += age * (drift * 0.68 - 0.67) * strength;
-      } else {
-        v.y += strength * (age * (1 - age) * 6.4 + age * drift * 0.68);
-      }
-      v.z += age * (impact ? 0.06 : -5.8) * strength + drift * 0.32;
-      v.x += age * (drift - (impact ? 0.13 : 1.6));
-      v.z += r.shift;
-      v.toArray(this.plume.array, 3 * i);
-    }
-    this.plume.needsUpdate = true;
   }
 }

@@ -413,26 +413,108 @@ button.catch.ready {
   height: 100%;
   background: currentColor;
 }
-.guide {
-  text-align: left;
-  font-size: 14px;
-  line-height: 2;
+
+section button.skip {
+  font: 600 15px Arial;
+  text-transform: none;
+  justify-content: flex-start;
+  padding: 4px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
 }
-.guide b {
-  display: inline-block;
-  color: var(--lime);
-  min-width: 100px;
+button.skip span {
+  display: flex;
+  align-items: center;
+  background: #ffffff40;
+  border-radius: 16px;
+  width: 42px;
+  height: 24px;
+  padding: 3px;
+}
+.skip span:before {
+  content: '';
+  background: white;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  transition: transform 0.18s;
+}
+.skip[aria-checked='true'] span {
+  background: var(--lime);
+}
+.skip[aria-checked='true'] span:before {
+  transform: translateX(18px);
+  background: #08212d;
+}
+.brief small,
+.rest small {
+  margin-top: 4px;
+  white-space: normal;
 }
 .rest {
+  padding: 22px;
+  gap: 12px;
   overflow: auto;
-  padding: 18px;
+  align-content: safe center;
+  touch-action: pan-y;
+  background: #011827df;
+  pointer-events: auto;
 }
-@media (max-height: 560px) {
+.rest h2 {
+  font-size: 38px;
+  margin: 0 auto;
+}
+.guide {
+  width: min(640px, 94vw);
+  font-size: 14px;
+}
+.guide > div {
+  display: grid;
+  grid-template-columns: 105px 110px 1fr;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  border-top: 1px solid #ffffff24;
+  padding: 9px 0;
+}
+.guide b {
+  color: var(--lime);
+}
+.guide kbd {
+  font: 600 13px monospace;
+}
+.guide span {
+  color: #dbe7ed;
+  line-height: 1.35;
+}
+@media (max-width: 620px) {
   .rest {
-    align-content: start;
+    padding: 12px;
+    gap: 9px;
+  }
+  .guide > div {
+    grid-template-columns: 1fr auto;
+    gap: 3px;
+    padding: 6px 0;
+  }
+  .guide span {
+    grid-column: 1/-1;
+    font-size: 12px;
+  }
+  .rest h2 {
+    font-size: 29px;
+  }
+}
+@media (max-height: 540px) {
+  .rest {
+    padding: 10px;
     gap: 6px;
   }
-  .guide {
-    line-height: 1.4;
+  .guide > div {
+    padding: 4px 0;
+  }
+  .rest h2 {
+    font-size: 24px;
   }
 }

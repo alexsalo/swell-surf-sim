@@ -1,5 +1,6 @@
-export type SpotId = 'uluwatu' | 'teahupoo';
+export type SpotId = 'uluwatu' | 'teahupoo' | 'jaws';
 export interface HudSnapshot {
+  skip: boolean;
   started: boolean;
   paused: boolean;
   spotId: SpotId;

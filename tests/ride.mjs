@@ -105,3 +105,37 @@ test('board travel is continuous during paddle, drop and neutral trim', () => {
   }
   assert.ok(!b.wipe && !b.paddling);
 });
+
+for (const spot of ['uluwatu', 'teahupoo', 'jaws']) {
+  test(spot + ' practice, recovery on the flats, snap and respawn', () => {
+    const { r, b, step, until } = run();
+    r.select(spot);
+    r.skip = true;
+    r.swell = [r.config.min + r.config.range, r.config.min];
+    b.reset(r);
+    r.seed = 2;
+    assert.ok(!b.paddling && b.speed > 0);
+    until(() => b.danger > 1.2, [-1]);
+    assert.equal(b.action, 'Turn up the face');
+    until(() => b.action === 'Snap', [1]);
+    assert.equal(b.wipe, 0);
+    b.fall();
+    until(() => !b.wipe);
+    assert.equal(r.height, r.config.min);
+    assert.ok(!b.paddling && b.speed > 0);
+    r.skip = false;
+    b.reset(r);
+    step();
+    assert.ok(b.paddling);
+  });
+}
+test('a wider Bali wall, hollow Tahiti lip and bigger, faster Maui peak', () => {
+  const [bali, tahiti, maui] = ['uluwatu', 'teahupoo', 'jaws'].map((s) => {
+    const r = new Reef();
+    r.select(s);
+    return r;
+  });
+  assert.ok(bali.profile(5).width > tahiti.profile(5).width);
+  assert.ok(tahiti.profile(5).curl > maui.profile(5).curl);
+  assert.ok(maui.height > tahiti.height && maui.peel > tahiti.peel);
+});

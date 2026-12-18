@@ -12,14 +12,19 @@ import {
   Link2,
   Check,
 } from 'lucide-react';
-import { SPOTS } from '../config/spots';
+import { SPOTS, order } from '../config/spots';
 import { SurfGame } from '../engine/SurfGame';
-import type { HudSnapshot, SpotId } from '../types';
+import type { HudSnapshot } from '../types';
 import { TouchControls } from './TouchControls';
 function parseInitialParams() {
   const q = new URLSearchParams(location.search);
-  const spot: SpotId = q.get('spot') === 'teahupoo' ? 'teahupoo' : 'uluwatu';
-  return { spot, autostart: q.get('autostart') === '1' };
+  const spot = order.find((id) => id === q.get('spot')) ?? 'uluwatu';
+  let skip = q.get('skip');
+  if (skip === null)
+    try {
+      skip = localStorage.getItem('swell-skip');
+    } catch {}
+  return { spot, skip: skip === '1', autostart: q.get('autostart') === '1' };
 }
 export const App: React.FC = () => {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
@@ -58,11 +63,26 @@ export const App: React.FC = () => {
 
   const [copied, setCopied] = useState(false);
   const game = gameRef.current;
-  const bali = spot.id === 'uluwatu';
-  const change = () => game?.setSpot(bali ? 'teahupoo' : 'uluwatu');
+  const index = order.indexOf(spot.id);
+  const change = (n: number) =>
+    game?.setSpot(order[(index + n + order.length) % order.length]);
+  const skipSwitch = (
+    <button
+      type="button"
+      className="skip"
+      role="switch"
+      aria-checked={!!hud?.skip}
+      onClick={() => game?.toggleSkip()}
+    >
+      <span />
+      Skip paddling
+    </button>
+  );
   const share = async () => {
     const url = new URL(location.href);
     url.searchParams.set('autostart', '1');
+    url.searchParams.set('spot', spot.id);
+    url.searchParams.set('skip', hud?.skip ? '1' : '0');
     try {
       await navigator.clipboard.writeText(url.href);
       setCopied(true);
@@ -111,28 +131,33 @@ export const App: React.FC = () => {
           {!hud.started ? (
             <article>
               <div className="eyebrow">
-                <i /> Free surf &nbsp; / &nbsp; {bali ? '01' : '02'} — 02
+                <i /> Free surf &nbsp; / &nbsp; 0{index + 1} — 03
               </div>
               <div className="title">
                 <h1>{spot.name}</h1>
-                <button title="Previous break" onClick={change}>
+                <button title="Previous break" onClick={() => change(-1)}>
                   <ChevronLeft />
                 </button>
-                <button title="Next break" onClick={change}>
+                <button title="Next break" onClick={() => change(1)}>
                   <ChevronRight />
                 </button>
               </div>
               <p>
-                {spot.location} &nbsp; · &nbsp;{' '}
-                {bali ? 'Long carving walls' : 'Steep reef walls'}
+                {spot.location} &nbsp; · &nbsp; {spot.description}
               </p>
               <footer>
                 <div className="brief">
-                  <label>Big wave sets</label>Time three paddle strokes to catch
-                  the wave.
+                  {skipSwitch}
+                  <small>
+                    {hud.skip
+                      ? 'Start on the face every wave.'
+                      : 'Tap ' +
+                        (isTouchDevice ? 'Paddle' : 'Space') +
+                        ' three times when the cue turns green.'}
+                  </small>
                 </div>
                 <button className="go" onClick={() => game?.startSession()}>
-                  Paddle out <ArrowUpRight />
+                  {hud.skip ? 'Surf now' : 'Paddle out'} <ArrowUpRight />
                 </button>
               </footer>
               <small>{controls}</small>
@@ -225,21 +250,71 @@ export const App: React.FC = () => {
               )}
               {hud.paused && (
                 <div className="rest">
-                  <h2>Paused</h2>
-                  <small>{controls}</small>
+                  <h2>Trick guide</h2>
                   <div className="guide">
-                    <b>Bottom turn</b> Climb from the trough
-                    <br />
-                    <b>Snap</b> Climb to the lip without drive
-                    <br />
-                    <b>Cutback</b> Stall + climb mid-face on the shoulder
-                    <br />
-                    <b>Floater</b> Drive + climb over the crest
-                    <br />
-                    <b>Air</b> Hold {isTouchDevice ? 'Air' : 'Space'} at the lip
-                    <br />
-                    <b>360</b> Keep steering through an air
+                    {[
+                      [
+                        'Paddle',
+                        'Space ×3',
+                        'Tap Paddle ×3',
+                        'Wait for the green cue.',
+                      ],
+                      [
+                        'Pump',
+                        'Space',
+                        'Tap Pump',
+                        'Tap below mid-face to build speed.',
+                      ],
+                      [
+                        'Bottom turn',
+                        'A → D',
+                        '← then →',
+                        'Drop low, then climb from the trough.',
+                      ],
+                      [
+                        'Snap',
+                        'D',
+                        '→',
+                        'Climb to the lip without drive or pump.',
+                      ],
+                      [
+                        'Cutback',
+                        'S + D',
+                        '↘',
+                        'On the shoulder, stall and climb together mid-face.',
+                      ],
+                      [
+                        'Floater',
+                        'W + D',
+                        '↗',
+                        'Drive and climb over the crest.',
+                      ],
+                      [
+                        'Air',
+                        'D + Space',
+                        '→ + Air',
+                        'Hold to launch, then release steering to land.',
+                      ],
+                      [
+                        'Air 360',
+                        'A or D',
+                        '← or →',
+                        'After launch, steer one way for a full turn.',
+                      ],
+                    ].map(([name, key, touch, hint]) => (
+                      <div key={name}>
+                        <b>{name}</b>
+                        <kbd>{isTouchDevice ? touch : key}</kbd>
+                        <span>{hint}</span>
+                      </div>
+                    ))}
                   </div>
+                  <small>
+                    {isTouchDevice
+                      ? '↑ Drive · ↓ Stall · ← Drop · → Climb'
+                      : 'W Drive · S Stall · A Drop · D Climb · R New wave · P Resume'}
+                  </small>
+                  {skipSwitch}
                   <button className="go" onClick={() => game?.togglePause()}>
                     Resume
                   </button>
