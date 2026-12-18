@@ -11,6 +11,13 @@ export class Rider {
   speeds = new Float32Array(1800);
   drops: T.Points;
   cursor = 0;
+  splash = false;
+  smoothLean = 0;
+  smoothLow = 0;
+  prone = new T.Quaternion().setFromRotationMatrix(
+    new T.Matrix4().makeBasis(new V(0, 0, -1), new V(1, 0, 0), new V(0, -1, 0)),
+  );
+
   spray = new T.BufferAttribute(this.trail, 3);
   constructor(scene: T.Scene) {
     scene.add(this.root);
@@ -105,7 +112,7 @@ export class Rider {
       new T.ShaderMaterial({
         transparent: true,
         depthWrite: false,
-        vertexShader: `void main(){vec4 p=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*p;gl_PointSize=clamp(74./-p.z,1.,46.);}`,
+        vertexShader: `void main(){vec4 p=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*p;gl_PointSize=clamp(227./-p.z,1.,46.);}`,
         fragmentShader: `void main(){gl_FragColor=vec4(.96,.99,1.,.52*(1.-smoothstep(.05,.5,length(gl_PointCoord-.5))));}`,
       }),
     ));
@@ -126,17 +133,42 @@ export class Rider {
     bone.quaternion.setFromUnitVectors(rest.normalize(), posed.normalize());
     bone.position.copy(a).sub(start.clone().applyQuaternion(bone.quaternion));
   }
-  update(r: Reef, b: Ride, dt: number, pov: boolean) {
-    const lean = b.lean;
-    const low = clamp(
-      0.14 + 0.47 * Math.abs(lean) + b.boost + (b.tube ? 0.82 : 0) + b.air,
-      0,
-      1,
-    );
-    const hip = new V(-0.095, 0.79 - 0.29 * low, -0.105 * lean);
+  update(r: Reef, b: Ride, dt: number, cut: boolean) {
+    const blend = cut ? 1 : 1 - Math.exp(-dt * 16);
+    const lean = (this.smoothLean = T.MathUtils.lerp(
+      this.smoothLean,
+      b.lean,
+      blend,
+    ));
+    const prone =
+      b.paddling || b.miss ? 1 : T.MathUtils.smoothstep(b.popup, 0, 0.54);
+    const fall = b.miss || !b.wipe ? 0 : 2.1 - b.wipe;
+    if (cut) {
+      this.trail.fill(-100);
+      this.splash = false;
+    }
+    const low = (this.smoothLow = T.MathUtils.lerp(
+      this.smoothLow,
+      clamp(
+        0.21 +
+          0.45 * Math.abs(lean) +
+          b.boost +
+          b.air +
+          0.22 * Math.sin(b.angle) ** 2,
+        0,
+        1,
+      ),
+      blend,
+    ));
+    const hip = new V(-0.09 - 0.05 * low, 0.75 - 0.27 * low, -0.13 * lean);
     const torso = this.bones[0];
     torso.quaternion.setFromEuler(
-      new T.Euler(0.25 + 0.66 * low, 0.49, -0.16 - 0.19 * lean, 'YXZ'),
+      new T.Euler(
+        0.28 + 0.57 * low,
+        0.54 + 0.36 * lean,
+        -0.21 - 0.2 * lean,
+        'YXZ',
+      ),
     );
     torso.position
       .copy(hip)
@@ -145,7 +177,7 @@ export class Rider {
       p.clone().applyQuaternion(torso.quaternion).add(torso.position);
     const neck = new V(0, 0.61, 0.025);
     this.bones[1].quaternion.setFromEuler(
-      new T.Euler(0.13, 1.27 - b.angle * 0.38, -0.15, 'YXZ'),
+      new T.Euler(0.13, 1.24 - b.angle * 0.29, -0.15, 'YXZ'),
     );
     this.bones[1].position
       .copy(onBody(neck))
@@ -186,24 +218,95 @@ export class Rider {
       shoe.quaternion.setFromAxisAngle(up, s > 0 ? 0.62 : 0.06);
       shoe.position.copy(foot).sub(ankle.applyQuaternion(shoe.quaternion));
     }
-    this.body.visible = !pov;
-    this.root.position.copy(b.position);
+    if (prone) {
+      for (const [i, bone] of this.bones.entries()) {
+        const side = i >= 8 ? 1 : -1;
+        const joint = i >= 8 ? i - 6 : i;
+        const q = this.prone.clone();
+        const offset = new V(-0.12, 0.205, 0);
+        if (i === 1) {
+          q.premultiply(
+            new T.Quaternion().setFromAxisAngle(new V(0, 0, 1), 0.68),
+          );
+          const pivot = new V(0, 0.615, 0.012);
+          offset
+            .add(pivot.clone().applyQuaternion(this.prone))
+            .sub(pivot.applyQuaternion(q));
+        } else if (joint === 2 || joint === 3) {
+          const phase = (0.36 - b.stroke) * 17.45 + (side > 0 ? Math.PI : 0);
+          const shoulder = new V(side * 0.176, 0.551, 0.016);
+          const reach = new V(-0.55, -0.1, -0.37 * side).lerp(
+            new V(-Math.cos(phase), -0.63 * Math.sin(phase), -0.34 * side),
+            Math.min(1, b.stroke * 13),
+          );
+          const arm = new V(side * 0.15, -0.18, 0.02).applyQuaternion(q);
+          q.premultiply(
+            new T.Quaternion().setFromUnitVectors(
+              arm.normalize(),
+              reach.normalize(),
+            ),
+          );
+          offset
+            .add(shoulder.clone().applyQuaternion(this.prone))
+            .sub(shoulder.applyQuaternion(q));
+        }
+        bone.position.lerp(offset, prone);
+        bone.quaternion.slerp(q, prone);
+      }
+    }
+    this.body.position.set(
+      -Math.min(1.35, fall * 2),
+      -Math.min(1.65, fall * fall * 2),
+      Math.min(2, fall * 2),
+    );
+    this.body.rotation.z = Math.min(3, fall * 4);
+    this.root.position.lerp(b.position, cut ? 1 : 1 - Math.exp(-dt * 38));
     const normal = b.normal.clone();
-    if (b.air) normal.lerp(up, clamp(b.air * 4, 0, 1)).normalize();
+    if (b.paddling) normal.lerp(up, 0.52).normalize();
+    if (b.float)
+      normal.lerp(up, Math.sin((b.float / 1.05) * Math.PI) ** 0.5).normalize();
+    if (b.air) normal.lerp(up, clamp(b.air * 1.9, 0, 1)).normalize();
     const forward = new V(1, 0, 0)
       .projectOnPlane(normal)
       .normalize()
       .applyAxisAngle(normal, b.angle + b.spin);
-    this.root.quaternion.setFromRotationMatrix(
+    const orientation = new T.Quaternion().setFromRotationMatrix(
       new T.Matrix4().makeBasis(forward, normal, forward.clone().cross(normal)),
     );
-    this.root.rotateX(lean * 0.14);
+    orientation.multiply(
+      new T.Quaternion().setFromAxisAngle(
+        new V(1, 0, 0),
+        lean * 0.14 + fall * 2,
+      ),
+    );
+    this.root.quaternion.slerp(orientation, cut ? 1 : 1 - Math.exp(-dt * 19));
 
     const tail = b.position.clone().addScaledVector(forward, -0.68);
     const power = b.rebound > 0 ? 1.6 : Math.abs(lean);
     for (let i = 0; i < this.trail.length; i += 3) {
       this.speeds[i + 1] -= dt * 9.81;
       for (let j = i; j < i + 3; j++) this.trail[j] += this.speeds[j] * dt;
+    }
+    if (fall > 0.28 && !this.splash) {
+      this.splash = true;
+      for (let i = 0; i < 600; i++) {
+        b.position.toArray(this.trail, i * 3);
+        this.trail[i * 3 + 2] += 0.52;
+        const a = Math.random() * Math.PI * 2,
+          radius = 1 + Math.random() * 4.7;
+        this.speeds.set(
+          [
+            Math.cos(a) * radius,
+            1 + Math.random() * 7.8,
+            Math.sin(a) * radius + 2,
+          ],
+          i * 3,
+        );
+      }
+    }
+    if (b.wipe || b.paddling) {
+      this.spray.needsUpdate = true;
+      return;
     }
     for (let k = 0; k < dt * 560 && !b.air; k++) {
       const i = (this.cursor++ % 600) * 3;

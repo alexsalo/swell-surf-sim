@@ -1,5 +1,5 @@
 import * as T from 'three';
-import type { CameraModeId, HudSnapshot, SpotId, WaveSizeId } from '../types';
+import type { HudSnapshot, SpotId } from '../types';
 import { Reef, Ride, damp } from './reef';
 import { Sea } from './sea';
 import { Rider } from './rider';
@@ -13,7 +13,7 @@ export class SurfGame {
   sea = new Sea(this.scene);
   rider = new Rider(this.scene);
   keys = new Set<string>();
-  cam: CameraModeId;
+
   started = false;
   paused = false;
   muted = false;
@@ -21,8 +21,8 @@ export class SurfGame {
   trim = 0;
   pump = false;
   tap = false;
-  tuck = 0;
-  orbit = 0;
+  zoom = 24;
+  focus = new T.Vector3();
   last = performance.now();
   hudAt = 0;
   frame = 0;
@@ -32,12 +32,11 @@ export class SurfGame {
   filter?: BiquadFilterNode;
   constructor(
     private host: HTMLElement,
-    opts: { spot: SpotId; size: WaveSizeId; cam: CameraModeId },
+    opts: { spot: SpotId },
     private emit: (s: HudSnapshot) => void,
   ) {
     this.reef.tahiti = opts.spot === 'teahupoo';
-    this.reef.size = opts.size;
-    this.cam = opts.cam;
+    this.reef.swell = [5.6 + Math.random() * 2, 5.5 + Math.random() * 2.5];
     host.append(this.renderer.domElement);
     const sun = new T.DirectionalLight(0xffd6a4, 3);
     sun.position.set(4, 6, -3);
@@ -69,7 +68,7 @@ export class SurfGame {
     this.keys.add(e.code);
     if (this.audio?.state === 'suspended') void this.audio.resume();
     if (e.code === 'Space') this.tap = true;
-    if (e.code === 'KeyC') this.cycleCamera();
+
     if (e.code === 'KeyR') this.nextWave();
     if (e.code === 'KeyM') this.toggleMute();
     if (['KeyP', 'Escape'].includes(e.code)) this.togglePause();
@@ -92,18 +91,6 @@ export class SurfGame {
     this.reef.tahiti = s === 'teahupoo';
     this.sync();
   }
-  setWaveSize(s: WaveSizeId) {
-    this.reef.size = s;
-    this.sync();
-  }
-  setCameraMode(c: CameraModeId) {
-    this.cam = c;
-    this.cut = true;
-    this.sync();
-  }
-  cycleCamera() {
-    this.setCameraMode(this.cam === 'pov' ? 'drone' : 'pov');
-  }
   togglePause() {
     this.paused = !this.paused;
     this.blur();
@@ -120,7 +107,6 @@ export class SurfGame {
     this.sync();
   }
   nextWave() {
-    this.reef.newSet();
     this.ride.reset(this.reef);
     this.rider.trail.fill(-100);
     this.cut = true;
@@ -130,7 +116,7 @@ export class SurfGame {
     this.paused = false;
     this.sound();
     this.rider.trail.fill(-100);
-    this.reef.newSet();
+
     this.ride.reset(this.reef);
     this.cut = true;
     this.sync();
@@ -138,8 +124,7 @@ export class SurfGame {
   sync() {
     const q = new URLSearchParams({
       spot: this.reef.tahiti ? 'teahupoo' : 'uluwatu',
-      size: this.reef.size,
-      cam: this.cam,
+
       mode: 'freesurf',
     });
     if (this.started) q.set('autostart', '1');
@@ -171,14 +156,15 @@ export class SurfGame {
       r = this.reef,
       c = this.camera,
       p = b.position;
-    const pov = this.started && this.cam === 'pov';
+
     if (!this.paused) {
       if (this.started) {
         const held = (a: string, key: string) =>
           Number(this.keys.has('Arrow' + a) || this.keys.has('Key' + key));
         const steer = this.stick || held('Right', 'D') - held('Left', 'A');
         const trim = this.trim || held('Up', 'W') - held('Down', 'S');
-        const steps = Math.max(1, Math.ceil(dt * 90));
+        const steps = Math.max(1, Math.ceil(dt * 120));
+        const wasWiped = b.wipe > 0;
         for (let i = 0; i < steps; i++)
           b.step(
             r,
@@ -187,14 +173,10 @@ export class SurfGame {
             trim,
             this.pump || this.keys.has('Space'),
             this.tap && i === 0,
-            pov,
           );
-        if (b.wipe) {
-          this.cut = true;
-          this.rider.trail.fill(-100);
-        }
+        if (wasWiped && !b.wipe) this.cut = true;
         this.tap = false;
-        this.rider.update(r, b, dt, pov);
+        this.rider.update(r, b, dt, this.cut);
       } else r.distance += dt * 2;
       if (this.started) this.sea.uniforms.rider.value.copy(p);
       else this.sea.uniforms.rider.value.y = -100;
@@ -204,79 +186,38 @@ export class SurfGame {
     this.rider.root.visible = this.started;
     this.rider.drops.visible = this.started;
 
-    const target = new T.Vector3(),
-      eye = new T.Vector3(),
-      h = r.height;
-    if (!this.started) {
-      eye.set(21 + 1.4 * Math.sin(now * 0.00022), h * 0.48 + 0.38, 3.35);
-      target.set(5, h * 0.42, 1.9);
-    } else if (pov) {
-      this.tuck = damp(this.tuck, b.tube ? 1 : 0, 6, dt);
-      eye
-        .copy(p)
-        .add(
-          new T.Vector3(
-            -0.23,
-            0.95 - 0.16 * Math.abs(b.lean) - this.tuck * 0.29,
-            0.18 + b.normal.z * 0.34,
-          ),
-        );
-      target
-        .copy(p)
-        .add(
-          new T.Vector3(
-            4,
-            0.02 + b.angle * 0.85 + this.tuck * 1.04,
-            -1.8 * b.angle + 0.16 + this.tuck * 0.21,
-          ),
-        );
-    } else {
-      const desired = T.MathUtils.smoothstep(r.profile(b.x).curl, 0.05, 0.4);
-      this.orbit = this.cut ? desired : damp(this.orbit, desired, 6.2, dt);
-      const hollow = this.orbit;
-      eye
-        .copy(p)
-        .add(
-          new T.Vector3(
-            -4.1 + 9.4 * hollow,
-            0.91 + (1 - hollow) * (1.15 + h * 0.3),
-            0.14 + (5 + h * 0.39) * (1 - hollow),
-          ),
-        );
-      target
-        .copy(p)
-        .add(
-          new T.Vector3(Math.min(c.aspect, 1.7) * (1 - hollow), 0.71, -0.28),
-        );
-    }
-    c.position.lerp(eye, this.cut || pov ? 1 : 1 - Math.exp(-dt * 8));
-    if (this.started) {
-      c.position.y = Math.max(c.position.y, 0.54);
-      if (pov) this.sea.clearView(c.position, p);
-      else {
-        const range = this.sea.clearView(c.position, p);
-        if (range < 2.8) {
-          // The outside orbit is blocked. Frame the rider from down the line.
-          c.position.copy(p).add(new T.Vector3(4.6, 0.79, 0.22));
-          this.sea.clearView(c.position, p);
-          target.copy(p).add(new T.Vector3(0, 0.54, 0.12));
-          this.orbit = 1;
-        }
-      }
-    }
-    c.lookAt(target);
-    if (pov) c.rotateZ(-b.lean * 0.16);
-    c.fov = pov ? 88 + b.speed * 0.52 + this.tuck * 13 : this.started ? 52 : 48;
+    // Shore-mounted long lens: pan across the wall with a constant azimuth.
+    const h = r.height;
+    const frame = new T.Vector3(
+      this.started ? p.x + Math.min(1, c.aspect * 0.72) - p.z * 0.15 : 6,
+      this.started ? Math.max(2.25, h * 0.34 + p.y * 0.39) : h * 0.49,
+      this.started ? p.z * 0.48 : 3,
+    );
+    if (!this.paused)
+      this.focus.lerp(frame, this.cut ? 1 : 1 - Math.exp(-dt * 4.6));
+    c.position.copy(this.focus).add(new T.Vector3(11, 3.8, 34));
+    c.lookAt(this.focus);
+    this.zoom = damp(
+      this.zoom,
+      this.started ? (b.paddling ? 22 : 14 + h * 0.6) : 24,
+      2.5,
+      dt,
+    );
+    c.fov = this.zoom + Math.max(0, 1 - c.aspect) * 13;
     c.updateProjectionMatrix();
     this.cut = false;
     if (this.audio) {
       this.gain!.gain.setTargetAtTime(
-        this.muted || this.paused || !this.started ? 0 : 0.16 + b.speed * 0.012,
+        this.muted || this.paused || !this.started
+          ? 0
+          : b.wipe && !b.miss
+            ? 0.72
+            : 0.16 + b.speed * 0.012,
         this.audio.currentTime,
         0.12,
       );
       this.filter!.frequency.setTargetAtTime(
-        b.tube ? 410 : 650 + b.speed * 89 + 650 * Math.abs(b.lean),
+        b.wipe ? 390 : 650 + b.speed * 89 + 650 * Math.abs(b.lean),
         this.audio.currentTime,
         0.11,
       );
@@ -284,28 +225,24 @@ export class SurfGame {
     if (!this.paused) this.renderer.render(this.scene, c);
     if (now >= this.hudAt) {
       this.hudAt = now + 70;
-      const profile = r.profile(b.x);
+
       this.emit({
         started: this.started,
         paused: this.paused,
         spotId: r.tahiti ? 'teahupoo' : 'uluwatu',
-        cameraMode: this.cam,
-        waveSize: r.size,
         muted: this.muted,
-        phase: b.wipe ? 'wipeout' : 'ride',
-        warning: b.warning && pov,
+        phase: b.wipe
+          ? b.miss
+            ? 'miss'
+            : 'wipeout'
+          : b.paddling
+            ? 'paddle'
+            : 'ride',
+        approach: b.approach,
+        paddles: b.paddles,
         speedKnots: b.speed * 1.94384,
-        waveHeightFt: profile.h * 3.28,
-        sectionHint:
-          b.timer > 0
-            ? b.action
-            : profile.curl > 0.76
-              ? 'Hollow'
-              : b.x > 14
-                ? 'Shoulder'
-                : 'Open face',
-        inBarrel: b.tube > 0,
-        barrelTime: b.tube,
+        waveHeightFt: r.height * 3.28,
+        sectionHint: b.timer > 0 ? b.action : 'Free surf',
         bpm: Math.round(b.beat),
         downLine: b.x,
         face: b.u,
@@ -328,6 +265,7 @@ export class SurfGame {
     });
     this.sea.environment.dispose();
     this.sea.profiles.dispose();
+    this.sea.uniforms.coast.value.dispose();
     this.sea.uniforms.panorama.value.dispose();
     this.rider.skin?.skeleton.dispose();
     this.rider.root.removeFromParent();

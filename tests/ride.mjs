@@ -1,140 +1,107 @@
-// Run with node --test tests/ride.mjs on Node 24+.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Reef, Ride } from '../src/engine/reef.ts';
+import { Ride, Reef } from '../src/engine/reef.ts';
 
-for (const size of ['fun', 'overhead', 'heavy']) {
-  for (const tahiti of [true, false]) {
-    test(`${size} ${tahiti ? 'Teahupoo' : 'Uluwatu'} neutral trim`, () => {
-      const reef = Object.assign(new Reef(), {
-        size,
-        tahiti,
-        distance: tahiti ? -10 : -54,
-      });
-      const board = new Ride();
-      board.reset(reef);
-      let covered = 0;
-      for (let frame = 0; frame < 1800; frame++) {
-        board.step(reef, 1 / 90, 0, 0, false, false);
-        assert.ok(Number.isFinite(board.position.length()));
-        assert.ok(board.normal.y > 0);
-        if (board.tube) covered++;
-      }
-      assert.ok(covered < 1800);
-      if (tahiti && size === 'heavy') assert.ok(covered > 90);
-      if (!tahiti && size === 'fun') assert.equal(covered, 0);
-    });
-  }
-  for (const pump of [true, false]) {
-    test(`${size} ${pump ? 'launch' : 'lip snap'}`, () => {
-      const reef = Object.assign(new Reef(), { size, distance: -54 });
-      const board = new Ride();
-      board.reset(reef);
-      const actions = new Set();
-      for (let i = 0; i < 450; i++) {
-        board.step(
-          reef,
-          1 / 90,
-          i > 120 && i < 280 ? 1 : 0,
-          0,
-          pump,
-          i === 122,
-        );
-        actions.add(board.action);
-      }
-      assert.ok(actions.has(pump ? 'Launch' : 'Lip snap'));
-      assert.equal(board.air, 0);
-    });
-  }
-}
-
-for (const size of ['fun', 'overhead', 'heavy']) {
-  for (const tahiti of [true, false]) {
-    test(`${size} ${tahiti ? 'Tahiti' : 'Bali'} hard rails, stalls and recovery`, () => {
-      const reef = Object.assign(new Reef(), { size, tahiti });
-      const ride = new Ride();
-      ride.reset(reef);
-      const point = ride.position.clone();
-      for (let i = 0; i < 7200; i++) {
-        const steer = [1, -1, 0, 1, 0, -1][Math.floor(i / 150) % 6];
-        ride.step(
-          reef,
-          1 / 90,
-          steer,
-          i % 1800 < 900 ? -1 : 1,
-          i % 700 < 320,
-          i % 88 === 0,
-        );
-        const { low, high } = reef.limits(ride.x);
-        assert.ok(ride.x >= 2.15 && ride.x <= 27);
-        assert.ok(ride.u >= low && ride.u <= high);
-        reef.point(reef.profile(ride.x), ride.u, point);
-        assert.ok(ride.position.clone().sub(point).dot(ride.normal) > 0.055);
-        assert.ok(ride.normal.y > 0 && ride.normal.z > 0);
-      }
-    });
-  }
-}
-
-test('POV pinch gives time to drive clear and resets a caught rider', () => {
-  let caught = 0,
-    open = 0;
-  for (let seed = 1; seed <= 20; seed++) {
-    const run = (drive) => {
-      const r = Object.assign(new Reef(), {
-        seed,
-        tahiti: true,
-        size: 'heavy',
-        distance: -10,
-      });
-      const b = new Ride();
-      b.reset(r);
-      let warningAt = 0;
-      for (let frame = 0; frame < 700 && !b.wipe; frame++) {
-        b.step(
-          r,
-          1 / 90,
-          0,
-          drive && warningAt && frame - warningAt > 20 ? 1 : 0,
-          false,
-          false,
-          true,
-        );
-        if (b.warning && !warningAt) warningAt = frame;
-        if (frame < 180) assert.equal(b.wipe, 0);
-      }
-      return { b, r, warningAt };
-    };
-    const { b, r, warningAt } = run(false);
-    if (!b.wipe) {
-      open++;
-      continue;
+function run(height = 6.5, hz = 120) {
+  const r = new Reef(),
+    b = new Ride();
+  r.swell = [height, 7.25];
+  b.reset(r);
+  r.seed = 2;
+  const step = (steer = 0, trim = 0, air = false, tap = false) => {
+    b.step(r, 1 / hz, steer, trim, air, tap);
+    assert.ok(Number.isFinite(b.position.length()));
+  };
+  function until(done, controls = [], seconds = 4) {
+    for (let i = 0; i < hz * seconds; i++) {
+      if (done()) return;
+      step(...controls);
     }
-    caught++;
-    assert.ok(warningAt > 0);
-    assert.equal(run(true).b.wipe, 0);
-    for (let i = 0; i < 130; i++) b.step(r, 1 / 90, 0, 0, false, false, true);
-    assert.equal(b.wipe, 0);
-    assert.ok(b.age < 0.2);
+    assert.fail(
+      'Timeout ' + JSON.stringify([b.action, b.u, b.x, b.age, b.wipe]),
+    );
   }
-  assert.ok(caught > 0 && open > 0);
+  function catchWave() {
+    until(() => b.ready);
+    for (let i = 0; i < 3; i++) {
+      step(0, 0, false, true);
+      until(() => b.stroke === 0);
+    }
+    until(() => !b.paddling);
+    assert.equal(b.action, 'Takeoff');
+  }
+  return { b, r, step, until, catchWave };
+}
+test('early strokes miss the wave and bring in the next swell', () => {
+  const { b, r, step, until } = run();
+  for (let i = 0; i < 400; i++) step(0, 0, false, i % 50 === 0);
+  until(() => b.miss);
+  until(() => !b.wipe);
+  assert.ok(b.paddling);
+  assert.equal(r.height, 7.25);
+});
+for (const height of [5.1, 6.6, 8.2]) {
+  for (const [name, trim, launch] of [
+    ['Snap', 0, false],
+    ['Floater', 1, false],
+    ['Air 360', 1, true],
+    ['Air', 1, true],
+  ]) {
+    test(height + 'm ' + name, () => {
+      const { b, until, catchWave } = run(height);
+      catchWave();
+      until(() => b.age > 1.2);
+      if (launch) {
+        until(() => b.flight > 0, [1, trim, true]);
+        until(() => !b.flight, [name === 'Air' ? 0 : 1]);
+      } else until(() => b.action === name, [1, trim]);
+      assert.equal(b.action, name);
+      assert.equal(b.wipe, 0);
+    });
+  }
+  test(height + 'm bottom turn and shoulder cutback', () => {
+    const { b, until, catchWave } = run(height);
+    catchWave();
+    until(() => b.u < 0.24, [-1, 1]);
+    until(() => b.action === 'Bottom turn', [1, 1]);
+    until(() => b.x > 12 && b.timer <= 0.4, [0, 1]);
+    until(() => b.turn > 0, [1, -1]);
+    until(() => !b.turn);
+    assert.equal(b.action, 'Cutback');
+    assert.equal(b.wipe, 0);
+  });
+}
+test('oversteer down the face, fall and return to lineup', () => {
+  const { b, until, catchWave } = run();
+  catchWave();
+  until(() => b.wipe > 0, [-1]);
+  assert.equal(b.action, 'Wipeout');
+  until(() => b.paddling);
+  assert.equal(b.paddles, 0);
+});
+test('a half rotation on landing causes a fall', () => {
+  const { b, until, catchWave } = run();
+  catchWave();
+  until(() => b.age > 1.2);
+  until(() => b.flight > 0, [1, 1, true]);
+  until(() => b.rotation > 0.45, [1]);
+  until(() => !b.flight);
+  assert.ok(b.wipe);
 });
 
-test('POV stall moves back under the lip and drive exits', () => {
-  const r = Object.assign(new Reef(), {
-    seed: 1,
-    tahiti: true,
-    size: 'heavy',
-    distance: -10,
-  });
-  const b = new Ride();
-  b.reset(r);
-  b.x = 12;
-  const run = (trim, n) => {
-    for (let i = 0; i < n; i++) b.step(r, 1 / 90, 0, trim, false, false, true);
-  };
-  run(-1, 135);
-  assert.ok(b.x < 10 && b.tube > 0);
-  run(1, 210);
-  assert.ok(!b.wipe && b.x > 13 && !b.tube);
+test('respawn and first frame keep the board at the same lineup position', () => {
+  const { b, step } = run();
+  const before = b.position.clone();
+  step();
+  assert.ok(before.distanceTo(b.position) < 0.06);
+});
+test('board travel is continuous during paddle, drop and neutral trim', () => {
+  const { b, step } = run(8.2);
+  const prev = b.position.clone();
+  for (let i = 0; i < 1200; i++) {
+    step(0, 0, false, b.ready && i % 42 === 0);
+    assert.ok(prev.distanceTo(b.position) < 0.36);
+    prev.copy(b.position);
+  }
+  assert.ok(!b.wipe && !b.paddling);
 });

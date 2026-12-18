@@ -8,47 +8,19 @@ import {
   Volume2,
   VolumeX,
   Waves,
-  Camera,
   Heart,
   Link2,
   Check,
 } from 'lucide-react';
-import { SPOTS, WAVE_SIZE_LIST } from '../config/spots';
+import { SPOTS } from '../config/spots';
 import { SurfGame } from '../engine/SurfGame';
-import type {
-  CameraModeId,
-  GameModeId,
-  HudSnapshot,
-  SpotId,
-  WaveSizeId,
-} from '../types';
+import type { HudSnapshot, SpotId } from '../types';
 import { TouchControls } from './TouchControls';
-
-function parseInitialParams(): {
-  spot: SpotId;
-  size: WaveSizeId;
-  mode: GameModeId;
-  cam: CameraModeId;
-  autostart: boolean;
-} {
-  const params = new URLSearchParams(window.location.search);
-  const rawSpot = params.get('spot') as SpotId | null;
-  const rawSize = params.get('size') as WaveSizeId | null;
-
-  const rawCam = params.get('cam') as CameraModeId | null;
-
-  return {
-    spot: rawSpot === 'teahupoo' ? rawSpot : 'uluwatu',
-    size:
-      rawSize && ['fun', 'overhead', 'heavy'].includes(rawSize)
-        ? rawSize
-        : 'overhead',
-    mode: 'freesurf',
-    cam: rawCam === 'pov' ? rawCam : 'drone',
-    autostart: params.get('autostart') === '1',
-  };
+function parseInitialParams() {
+  const q = new URLSearchParams(location.search);
+  const spot: SpotId = q.get('spot') === 'teahupoo' ? 'teahupoo' : 'uluwatu';
+  return { spot, autostart: q.get('autostart') === '1' };
 }
-
 export const App: React.FC = () => {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const gameRef = useRef<SurfGame | null>(null);
@@ -100,8 +72,8 @@ export const App: React.FC = () => {
     }
   };
   const controls = isTouchDevice
-    ? 'Stick ↑ accelerate · ↓ stall · ← drop · → climb · Hold pump for air'
-    : 'A / D   Drop / climb      W / S   Accelerate / stall      Space   Pump · Hold for air      C   Camera';
+    ? 'Stick ← drop · → climb · ↑ drive · ↓ stall · Hold Air at the lip'
+    : 'A / D   Drop / climb     W / S   Drive / stall     Space   Paddle / pump / air     P   Trick guide';
   return (
     <main>
       <div className="absolute inset-0" ref={canvasHostRef} />
@@ -115,13 +87,6 @@ export const App: React.FC = () => {
             <nav>
               {hud.started && (
                 <>
-                  <button
-                    title="Switch camera (C)"
-                    onClick={() => game?.cycleCamera()}
-                  >
-                    <Camera />
-                    {hud.cameraMode}
-                  </button>
                   <button
                     title="Next wave (R)"
                     onClick={() => game?.nextWave()}
@@ -159,39 +124,15 @@ export const App: React.FC = () => {
               </div>
               <p>
                 {spot.location} &nbsp; · &nbsp;{' '}
-                {bali ? 'Long carving walls' : 'Hollow reef breaks'}
+                {bali ? 'Long carving walls' : 'Steep reef walls'}
               </p>
               <footer>
-                <div>
-                  <label>Wave size</label>
-                  <div className="options">
-                    {WAVE_SIZE_LIST.map((w) => (
-                      <button
-                        key={w.id}
-                        aria-pressed={hud.waveSize === w.id}
-                        onClick={() => game?.setWaveSize(w.id)}
-                      >
-                        {w.rangeFt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <label>Camera</label>
-                  <div className="options">
-                    {(['drone', 'pov'] as const).map((cam) => (
-                      <button
-                        key={cam}
-                        aria-pressed={hud.cameraMode === cam}
-                        onClick={() => game?.setCameraMode(cam)}
-                      >
-                        {cam}
-                      </button>
-                    ))}
-                  </div>
+                <div className="brief">
+                  <label>Big wave sets</label>Time three paddle strokes to catch
+                  the wave.
                 </div>
                 <button className="go" onClick={() => game?.startSession()}>
-                  Drop in <ArrowUpRight />
+                  Paddle out <ArrowUpRight />
                 </button>
               </footer>
               <small>{controls}</small>
@@ -233,7 +174,7 @@ export const App: React.FC = () => {
                   />
                   <circle
                     cx={Math.min(84, Math.max(16, 30 + hud.downLine * 1.55))}
-                    cy={65 - hud.face * 42}
+                    cy={65 - Math.max(0, hud.face) * 42}
                     r="4"
                     fill="white"
                   />
@@ -244,26 +185,39 @@ export const App: React.FC = () => {
                   <Heart size={13} fill="#ff806e" /> {hud.bpm} bpm
                 </div>
               </div>
-              {hud.phase === 'wipeout' ? (
-                <div className="wash">
-                  Wipeout<small>Next wave</small>
+              {hud.phase === 'paddle' && (
+                <button
+                  className={'catch ' + (hud.approach < 1.85 ? 'ready' : '')}
+                  onPointerDown={() => {
+                    game?.triggerTouchPump(true);
+                    game?.triggerTouchPump(false);
+                  }}
+                >
+                  {hud.approach >= 1.85
+                    ? 'Watch the set'
+                    : hud.paddles >= 3
+                      ? 'Wave caught'
+                      : (isTouchDevice ? 'Tap' : 'Tap Space') +
+                        ' · Paddle ' +
+                        hud.paddles +
+                        '/3'}
+                  <span>
+                    <i
+                      style={{ width: 100 * (1 - hud.approach / 5.3) + '%' }}
+                    />
+                  </span>
+                </button>
+              )}
+              {['miss', 'wipeout'].includes(hud.phase) && (
+                <div className="result">
+                  {hud.phase === 'miss' ? 'Missed wave' : 'Wipeout'}
                 </div>
-              ) : (
-                hud.warning && (
-                  <div className="pinch">
-                    Closing ahead · {isTouchDevice ? '↑' : 'W / ↑'} accelerate
-                  </div>
-                )
               )}
               <aside>
-                {hud.phase === 'wipeout'
-                  ? 'Wipeout'
-                  : hud.inBarrel
-                    ? 'Tube · ' + hud.barrelTime.toFixed(1) + ' s'
-                    : hud.sectionHint}{' '}
-                · {hud.waveHeightFt.toFixed(1)} ft
+                {hud.phase === 'paddle' ? 'Incoming' : hud.sectionHint} ·{' '}
+                {hud.waveHeightFt.toFixed(0)} ft
               </aside>
-              {isTouchDevice && !hud.paused && (
+              {isTouchDevice && hud.phase === 'ride' && !hud.paused && (
                 <TouchControls
                   onStickChange={(a, b) => game?.setTouchInput(a, b)}
                   onPumpChange={(a) => game?.triggerTouchPump(a)}
@@ -273,6 +227,19 @@ export const App: React.FC = () => {
                 <div className="rest">
                   <h2>Paused</h2>
                   <small>{controls}</small>
+                  <div className="guide">
+                    <b>Bottom turn</b> Climb from the trough
+                    <br />
+                    <b>Snap</b> Climb to the lip without drive
+                    <br />
+                    <b>Cutback</b> Stall + climb mid-face on the shoulder
+                    <br />
+                    <b>Floater</b> Drive + climb over the crest
+                    <br />
+                    <b>Air</b> Hold {isTouchDevice ? 'Air' : 'Space'} at the lip
+                    <br />
+                    <b>360</b> Keep steering through an air
+                  </div>
                   <button className="go" onClick={() => game?.togglePause()}>
                     Resume
                   </button>

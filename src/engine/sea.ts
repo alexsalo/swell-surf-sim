@@ -4,7 +4,7 @@ const common = `
 uniform float travel, tahiti;
 uniform vec3 rider;
 uniform vec3 tracks[8];
-uniform sampler2D noiseMap,panorama;
+uniform sampler2D noiseMap,panorama,coast;
 varying vec3 world;
 float n(vec2 p){return texture2D(noiseMap,p/256.).r;}
 float fb(vec2 p){return .51*n(p)+.27*n(p*2.11)+.14*n(p*4.36)+.08*n(p*9.12);}
@@ -21,7 +21,9 @@ vec3 sky(vec3 d){
   vec3 warm=mix(vec3(1.14,.85,.72),vec3(.84,.97,1.12),smoothstep(.0,.49,h));
   c=mix(c,photo*warm,.85*smoothstep(.0,.026,h)*step(.02,photo.r));
   c+=vec3(1.,.76,.47)*(.34*pow(s,45.)+1.6*smoothstep(.99982,.99996,s));
-  return c;
+  vec2 plate=vec2(.5+atan(d.x,-d.z)*.84+.19,.276+d.y*2.24);
+  float frame=smoothstep(.0,.06,min(plate.x,1.-plate.x))*smoothstep(-.14,-.01,d.y)*(1.-smoothstep(.9,1.,plate.y));
+  return mix(c,texture2D(coast,plate).rgb,frame);
 }`;
 const vertexShader = `
 varying vec3 world;
@@ -57,7 +59,7 @@ void main(){
  float edge=pow(1.-clamp(dot(N,V),0.,1.),4.1);
  float veins=fb(uv*vec2(5.2,1.17)+ripple*.87);
  float depth=clamp(.12+veins*.32+world.y*.046,0.,1.);
- vec3 body=mix(vec3(.009,.055,.115),vec3(.015,.255,.39),depth);
+ vec3 body=mix(vec3(.009,.055,.115),vec3(.015,.225,.38),depth);
  vec3 transmission=mix(vec3(.016,.27,.34),vec3(.045,.59,.55),tahiti);
  body+=transmission*(.22+thin*.92)*(.27+veins);
  body+=vec3(.19,.33,.32)*pow(thin,3.)*(veins+.15);
@@ -98,7 +100,7 @@ void main(){
  col=mix(col,mix(vec3(.36,.58,.69),vec3(1.,.99,.96),lace+.24*N.y+.22*bubbles),mask);
  float sheet=smoothstep(1.52,1.86,data.x)*data.z;
  col=mix(col,vec3(.74,.91,.93),sheet*(.25+.46*bubbles));
- float haze=1.-exp(-dist*.0045);
+ float haze=1.-exp(-dist*.0024);
  col=mix(col,mix(vec3(.74,.74,.78),vec3(1.,.78,.59),pow(max(dot(-V,sun()),0.),5.)),haze);
  col+=vec3(1.,.63,.34)*pow(max(0.,dot(-V,sun())),26.)*.12;
  // Fade the last few centimetres into wind-shredded filaments.
@@ -113,7 +115,7 @@ void main(){
 // Per-column profiles from Reef drive a dense GPU sheet; the smaller
 // collision grid samples the same curve on the CPU.
 const sheetVertex = `
-uniform sampler2D profiles;
+uniform sampler2D profiles;uniform float shift;
 uniform float travel;
 varying vec3 world,norm,data;
 vec3 surface(float x,float u,vec4 p){
@@ -134,7 +136,7 @@ vec3 surface(float x,float u,vec4 p){
  float finger=.5*sin(d*4.4)+.32*cos(d*8.2)+.18*sin(d*13.7);
  y-=fall*h*(.205+.015*finger);
  z+=fall*(.012*finger+.012*n);
- return vec3(x,y,z);
+ return vec3(x,y,z+shift);
 }
 void main(){
  int i=int(position.z);
@@ -162,7 +164,11 @@ export class Sea {
   captured = '';
   reflect(renderer: T.WebGLRenderer, scene: T.Scene) {
     const key =
-      this.uniforms.tahiti.value + ':' + this.uniforms.panorama.value.version;
+      this.uniforms.tahiti.value +
+      ':' +
+      this.uniforms.panorama.value.version +
+      ':' +
+      this.uniforms.coast.value.version;
     if (key === this.captured) return;
     this.captured = key;
     this.capture.layers.set(2);
@@ -177,6 +183,9 @@ export class Sea {
     T.FloatType,
   );
   uniforms = {
+    coast: { value: new T.TextureLoader().load('/coast.png') },
+    shift: { value: 0 },
+    swell: { value: new T.Vector2() },
     profiles: { value: this.profiles },
     coastline: { value: this.environment.texture },
     panorama: {
@@ -200,12 +209,6 @@ export class Sea {
     },
   };
   geo = new T.BufferGeometry();
-  nx = 128;
-  ny = 48;
-  positions = new T.BufferAttribute(
-    new Float32Array((this.nx + 1) * (this.ny + 1) * 3),
-    3,
-  );
 
   plume = new T.BufferAttribute(new Float32Array(3600 * 3), 3);
   land = new T.Group();
@@ -238,7 +241,7 @@ export class Sea {
     for (let i = 0; i <= 512; i++) {
       const s = i / 256 - 1;
       for (let j = 0; j <= 128; j++) {
-        const u = j < 24 ? -15.7 * ((24 - j) / 24) ** 3 : (j - 24) / 55;
+        const u = j < 24 ? -15.7 * ((24 - j) / 24) ** 2 : (j - 24) / 55;
         grid.setXYZ(i * 129 + j, 8 + 23 * s + 142 * s ** 7, u, i);
       }
     }
@@ -292,89 +295,36 @@ export class Sea {
     );
     spray.frustumCulled = false;
     scene.add(spray);
-    // Three ridgelines at different distances with atmospheric scattering.
-    for (let k = 0; k < 3; k++) {
-      const g = new T.PlaneGeometry(1, 1, 540, 24),
-        a = g.attributes.position;
-      for (let i = 0; i < a.count; i++) {
-        const theta = a.getX(i) * Math.PI * 2,
-          f = a.getY(i) + 0.5;
-        const radius =
-          118 + k * 47 + f * (k == 0 ? 9 : 28) + Math.cos(theta * 14) * 8;
-        a.setXYZ(i, Math.cos(theta) * radius, f, -Math.sin(theta) * radius);
+    // Two offshore swells behind the active break.
+    const offshore = new T.PlaneGeometry(340, 220, 156, 260)
+      .rotateX(-Math.PI / 2)
+      .translate(0, 0, -110);
+    const waves = new T.Mesh(
+      offshore,
+      new T.ShaderMaterial({
+        uniforms,
+        fragmentShader: water,
+        vertexShader: `
+      uniform vec2 swell;
+      uniform float shift,travel;
+      varying vec3 world,norm,data;
+      float sea(vec2 p){
+        float d=-p.y+shift+.6*sin(p.x*.12);
+        float h=swell.x*exp(-pow(abs(d-41.)*.076,2.))+swell.y*exp(-pow(abs(d-84.)*.062,2.));
+        return h*(.98+.07*sin(.16*p.x))+.09*sin(p.y*1.6+p.x*.34+travel)+.12*sin(p.y*.62-p.x*.52);
       }
-      this.land.add(
-        new T.Mesh(
-          g,
-          new T.ShaderMaterial({
-            side: T.DoubleSide,
-            uniforms: { ...uniforms, layer: { value: k } },
-            vertexShader:
-              common +
-              `uniform float layer;
       void main(){
-        vec2 p=position.xz*.026+layer*17.;
-        float peak=fb(p)+.32*(fb(p*4.)-.5)+.17*(n(p*12.)-.5);
-        float shore=smoothstep(-.31,.68,-position.z/length(position.xz));
-        shore*=smoothstep(.21,.39,peak+layer*.08);
-        float h=mix(3.+peak*24.,5.+pow(peak,2.)*100.,tahiti);
-        world=vec3(position.x,position.y*h*shore*(.66+.31*layer)-2.,position.z);
+        world=position;
+        world.z+=shift;
+        world.y=sea(world.xz);
+        norm=normalize(vec3(world.y-sea(world.xz+vec2(.2,0)),.2,world.y-sea(world.xz+vec2(0,.2))));
+        data=vec3(-1.,0.,0.);
         gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
       }`,
-            fragmentShader:
-              common +
-              `uniform float layer;
-      void main(){
-        float grit=fb(world.xz*.6+world.y*.037);
-        vec3 stone=mix(vec3(.08,.19,.21),vec3(.46,.37,.29),grit*grit);
-        vec3 normal=normalize(cross(dFdx(world),dFdy(world)));
-        float rim=abs(dot(normal,sun()));
-        stone=mix(stone,vec3(.055,.156,.14),smoothstep(.28,.7,grit)*.7);
-        stone*=.36+grit*.62;
-        stone+=vec3(.13,.095,.075)*smoothstep(.55,.92,n(vec2(world.x*.35,world.y*1.1+grit)));
-        stone=mix(stone,vec3(.05,.12,.085),smoothstep(.42,.78,abs(normal.y))*grit);
-        stone+=vec3(.65,.35,.21)*rim*(.37+grit);
-        float mist=.045+layer*.225+(.32+.28*fb(world.xz*.07+travel*.001))*exp(-max(world.y,0.)*.17);
-        gl_FragColor=vec4(mix(stone,mix(vec3(.74,.64,.69),vec3(1.,.75,.57),rim),mist),1.);
-      }`,
-          }),
-        ),
-      );
-    }
-    this.land.children.forEach((m) => m.layers.enable(2));
-  }
-  // Test only the mesh columns between the subject and lens. If the
-  // curtain closes across the line of sight, track from within the tube.
-  clearView(eye: T.Vector3, board: T.Vector3) {
-    const origin = board.clone().add(new T.Vector3(0, 0.48, 0.12));
-    const ray = new T.Ray(origin, eye.clone().sub(origin).normalize());
-    const a = new T.Vector3(),
-      b = a.clone(),
-      c = a.clone(),
-      d = a.clone(),
-      hit = a.clone();
-    const stride = this.ny + 1;
-    let range = eye.distanceTo(origin);
-    for (let i = 0; i < this.nx; i++) {
-      if (this.positions.getX(i * stride) > Math.max(eye.x, board.x)) break;
-      if (this.positions.getX((i + 1) * stride) < Math.min(eye.x, board.x))
-        continue;
-      for (let j = 0; j < this.ny; j++) {
-        const offset = i * stride + j;
-        a.fromBufferAttribute(this.positions, offset);
-        b.fromBufferAttribute(this.positions, offset + stride);
-        c.fromBufferAttribute(this.positions, offset + 1);
-        d.fromBufferAttribute(this.positions, offset + stride + 1);
-        if (
-          ray.intersectTriangle(a, b, c, false, hit) ||
-          ray.intersectTriangle(b, d, c, false, hit)
-        ) {
-          range = Math.min(range, Math.max(0.2, hit.distanceTo(origin) - 0.18));
-        }
-      }
-    }
-    ray.at(range, eye);
-    return range;
+      }),
+    );
+    waves.frustumCulled = false;
+    scene.add(waves);
   }
   lastTravel = 0;
   lastTrail = 0;
@@ -404,13 +354,8 @@ export class Sea {
       values[i * 4 + 3] = p.closing;
     }
     this.profiles.needsUpdate = true;
-    for (let i = 0; i <= this.nx; i++) {
-      const profile = r.profile(-6 + i * 0.32);
-      for (let j = 0; j <= this.ny; j++) {
-        r.point(profile, j * 0.04, v);
-        v.toArray(this.positions.array, (i * (this.ny + 1) + j) * 3);
-      }
-    }
+    this.uniforms.shift.value = r.shift;
+    this.uniforms.swell.value.set(r.swell[0], r.swell[1]);
     // Recycle along the crest in reef coordinates so the wind carries the
     // same spray offshore while the breaking point advances.
     for (let i = 0; i < this.plume.count; i++) {
@@ -424,8 +369,8 @@ export class Sea {
         v,
       );
       const strength =
-        (0.21 +
-          0.14 * Math.sin(x * 1.7 + r.distance) +
+        (0.32 +
+          0.09 * Math.sin(x * 0.7 + r.distance * 0.25) +
           p.broken +
           p.curl * 0.65) *
         Math.min(1.4, p.h / 2.2);
@@ -433,10 +378,11 @@ export class Sea {
       if (impact) {
         v.y += age * (drift * 0.68 - 0.67) * strength;
       } else {
-        v.y += strength * (age * (1 - age) * 4.5 + age * drift * 0.68);
+        v.y += strength * (age * (1 - age) * 6.4 + age * drift * 0.68);
       }
-      v.z += age * (impact ? 0.06 : -3.2) * strength + drift * 0.32;
+      v.z += age * (impact ? 0.06 : -5.8) * strength + drift * 0.32;
       v.x += age * (drift - (impact ? 0.13 : 1.6));
+      v.z += r.shift;
       v.toArray(this.plume.array, 3 * i);
     }
     this.plume.needsUpdate = true;

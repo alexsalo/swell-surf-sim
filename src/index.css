@@ -375,3 +375,64 @@ h2 {
   color: #daff65;
   white-space: nowrap;
 }
+.brief {
+  font-size: 16px;
+  padding: 4px 0;
+}
+button.catch,
+.result {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 17%;
+  background: #061624bf;
+  color: white;
+  display: grid;
+  min-width: 220px;
+  font: bold 14px monospace;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  padding: 16px 24px;
+  border-radius: 18px;
+  justify-items: center;
+}
+button.catch.ready {
+  background: var(--lime);
+  color: #041820;
+}
+.catch span {
+  display: block;
+  width: 176px;
+  height: 4px;
+  background: #fff4;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.catch i {
+  display: block;
+  height: 100%;
+  background: currentColor;
+}
+.guide {
+  text-align: left;
+  font-size: 14px;
+  line-height: 2;
+}
+.guide b {
+  display: inline-block;
+  color: var(--lime);
+  min-width: 100px;
+}
+.rest {
+  overflow: auto;
+  padding: 18px;
+}
+@media (max-height: 560px) {
+  .rest {
+    align-content: start;
+    gap: 6px;
+  }
+  .guide {
+    line-height: 1.4;
+  }
+}
