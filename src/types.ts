@@ -10,6 +10,7 @@ export interface HudSnapshot {
   waveSize: WaveSizeId;
   muted: boolean;
   phase: string;
+  warning: boolean;
   speedKnots: number;
   waveHeightFt: number;
   sectionHint: string;

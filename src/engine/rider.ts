@@ -3,10 +3,10 @@ import { Reef, Ride, clamp } from './reef';
 const V = T.Vector3;
 const up = new V(0, 1, 0);
 export class Rider {
-  face = new T.Group();
   root = new T.Group();
   body = new T.Group();
-  joints: T.Mesh[] = [];
+  bones = Array.from({ length: 14 }, () => new T.Bone());
+  skin?: T.SkinnedMesh;
   trail = new Float32Array(1800);
   speeds = new Float32Array(1800);
   drops: T.Points;
@@ -48,87 +48,55 @@ export class Rider {
     this.root.add(
       new T.Mesh(board, new T.MeshStandardMaterial({ map, roughness: 0.26 })),
     );
-    const ball = new T.SphereGeometry(1, 14, 10);
-    for (const color of [
-      0xf05529,
-      0x132534,
-      0xa95e38,
-      0x251b17,
-      ...Array(4).fill(0x10202e),
-      0xf05529,
-      0xa95e38,
-      0xf05529,
-      0xa95e38,
-      0xa95e38,
-      0xa95e38,
-      0xa95e38,
-      0xa95e38,
-    ]) {
-      const part = new T.Mesh(ball, new T.MeshStandardMaterial({ color }));
-      this.body.add(part);
-      this.joints.push(part);
-    }
-    // Tapered rash vest, wetsuit panels and an articulated head.
-    const form = (points: number[][]) =>
-      new T.LatheGeometry(
-        points.map(([x, y]) => new T.Vector2(x, y)),
-        20,
-      );
-    this.joints[0].geometry = form([
-      [0, -1],
-      [0.86, -0.92],
-      [0.8, -0.42],
-      [0.96, 0.22],
-      [1.12, 0.69],
-      [0.97, 0.92],
-      [0.5, 1],
-      [0, 1],
-    ]);
-    const limb = form([
-      [0, -1],
-      [0.54, -0.91],
-      [0.86, -0.45],
-      [1, 0.18],
-      [0.95, 0.61],
-      [0.6, 0.9],
-      [0, 1],
-    ]);
-    for (const i of [4, 5, 6, 7, 8, 9, 10, 11]) this.joints[i].geometry = limb;
-    this.body.add(this.face);
-    const detail = (
-      x: number,
-      y: number,
-      z: number,
-      w: number,
-      h: number,
-      d: number,
-      color: number,
-    ) => {
-      const mesh = new T.Mesh(
-        ball,
-        new T.MeshStandardMaterial({ color, roughness: 0.67 }),
-      );
-      mesh.position.set(x, y, z);
-      mesh.scale.set(w, h, d);
-      this.face.add(mesh);
-    };
-    detail(0.016, 0, 0, 0.101, 0.136, 0.089, 0x98512e);
-    detail(0.113, -0.013, 0, 0.025, 0.028, 0.018, 0x98512e);
-    for (const side of [-1, 1]) {
-      detail(0.105, 0.012, 0.039 * side, 0.007, 0.006, 0.012, 0x291914);
-      detail(-0.015, -0.012, 0.088 * side, 0.021, 0.032, 0.014, 0x98512e);
-    }
-    for (let i = 0; i < 17; i++) {
-      detail(
-        Math.cos(i * 2.4) * 0.069 - 0.018,
-        0.077 + 0.013 * Math.sin(i * 5),
-        Math.sin(i * 2.4) * 0.063,
-        0.057,
-        0.056,
-        0.044,
-        0x241713,
-      );
-    }
+    fetch('/surfer.bin')
+      .then((res) => res.arrayBuffer())
+      .then((data) => {
+        if (!this.root.parent) return;
+        const count = new Uint32Array(data, 0, 1)[0];
+        const geo = new T.BufferGeometry();
+        geo.setAttribute(
+          'position',
+          new T.BufferAttribute(new Float32Array(data, 4, count * 3), 3),
+        );
+        geo.setAttribute(
+          'skinIndex',
+          new T.BufferAttribute(
+            new Uint8Array(data, 4 + count * 12, count * 4),
+            4,
+          ),
+        );
+        geo.setAttribute(
+          'skinWeight',
+          new T.BufferAttribute(
+            new Uint8Array(data, 4 + count * 16, count * 4),
+            4,
+            true,
+          ),
+        );
+        const colors = new Float32Array(count * 3);
+        new Uint32Array(data, 4 + count * 20, count).forEach((c, i) =>
+          new T.Color(c).toArray(colors, i * 3),
+        );
+        geo.setAttribute('color', new T.BufferAttribute(colors, 3));
+        geo.setIndex(
+          new T.BufferAttribute(new Uint16Array(data, 4 + count * 24), 1),
+        );
+        geo.computeVertexNormals();
+        const skin = (this.skin = new T.SkinnedMesh(
+          geo,
+          new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.44 }),
+        ));
+        skin.frustumCulled = false;
+        skin.add(...this.bones);
+        skin.bind(
+          new T.Skeleton(
+            this.bones,
+            this.bones.map(() => new T.Matrix4()),
+          ),
+          new T.Matrix4(),
+        );
+        this.body.add(skin);
+      });
     const g = new T.BufferGeometry();
     g.setAttribute('position', this.spray);
     this.trail.fill(-100);
@@ -144,70 +112,79 @@ export class Rider {
     drops.frustumCulled = false;
     scene.add(drops);
   }
-  link(i: number, a: T.Vector3, b: T.Vector3, w: number, depth = w) {
-    const m = this.joints[i];
-    m.position.lerpVectors(a, b, 0.5);
-    m.scale.set(w, a.distanceTo(b) * 0.59, depth);
-    m.quaternion.setFromUnitVectors(up, b.clone().sub(a).normalize());
+  // Each bone maps an anatomical rest segment to the current stance.
+  segment(
+    i: number,
+    start: T.Vector3,
+    end: T.Vector3,
+    a: T.Vector3,
+    b: T.Vector3,
+  ) {
+    const bone = this.bones[i];
+    const rest = end.clone().sub(start);
+    const posed = b.clone().sub(a);
+    bone.quaternion.setFromUnitVectors(rest.normalize(), posed.normalize());
+    bone.position.copy(a).sub(start.clone().applyQuaternion(bone.quaternion));
   }
   update(r: Reef, b: Ride, dt: number, pov: boolean) {
-    const lean = b.lean,
-      crouch = clamp(
-        0.18 + 0.54 * Math.abs(lean) + b.boost + (b.tube ? 0.73 : 0) + b.air,
-        0,
-        1,
-      );
-    const hip = new V(-0.09, 0.81 - 0.31 * crouch, -lean * 0.16);
-    const chest = new V(
-      0.08 + 0.19 * crouch,
-      hip.y + 0.45 - 0.19 * crouch,
-      hip.z - 0.18 * lean,
-    );
-    this.link(0, hip, chest, 0.162, 0.128);
-
-    this.link(
+    const lean = b.lean;
+    const low = clamp(
+      0.14 + 0.47 * Math.abs(lean) + b.boost + (b.tube ? 0.82 : 0) + b.air,
+      0,
       1,
-      hip.clone().add(new V(-0.16, 0, 0)),
-      hip.clone().add(new V(0.16, 0, 0)),
-      0.128,
     );
-    const head = chest.clone().add(new V(0.098, 0.219, -0.02));
-    this.face.position.copy(head);
-    this.face.rotation.set(0, -0.18 - b.angle * 0.34, -0.12 - b.angle * 0.25);
-    this.link(2, chest, head, 0.072);
-    this.link(
-      3,
-      head.clone().add(new V(-0.036, 0, 0)),
-      head.clone().add(new V(-0.021, 0.122, 0)),
-      0.099,
+    const hip = new V(-0.095, 0.79 - 0.29 * low, -0.105 * lean);
+    const torso = this.bones[0];
+    torso.quaternion.setFromEuler(
+      new T.Euler(0.25 + 0.66 * low, 0.49, -0.16 - 0.19 * lean, 'YXZ'),
     );
-    for (let i = 0; i < 2; i++) {
-      const s = i * 2 - 1;
-      const foot = new V(s * 0.34, 0.07, 0);
-      this.link(
-        12 + i,
-        foot.clone().add(new V(-0.05, 0, -0.065)),
-        foot.clone().add(new V(0.09, 0, 0.13)),
-        0.054,
-      );
-      const knee = new V(0.15 + s * 0.23, hip.y * 0.53, 0.16 + crouch * 0.13);
-      this.link(4 + i * 2, hip, knee, 0.105);
-      this.link(5 + i * 2, knee, foot, 0.072);
-      const shoulder = chest.clone().add(new V(0.086 * s, -0.026, -s * 0.108));
-      const elbow = shoulder
+    torso.position
+      .copy(hip)
+      .sub(new V(0, 0.065, 0.012).applyQuaternion(torso.quaternion));
+    const onBody = (p: T.Vector3) =>
+      p.clone().applyQuaternion(torso.quaternion).add(torso.position);
+    const neck = new V(0, 0.61, 0.025);
+    this.bones[1].quaternion.setFromEuler(
+      new T.Euler(0.13, 1.27 - b.angle * 0.38, -0.15, 'YXZ'),
+    );
+    this.bones[1].position
+      .copy(onBody(neck))
+      .sub(neck.applyQuaternion(this.bones[1].quaternion));
+    for (const s of [-1, 1]) {
+      const j = s > 0 ? 8 : 2;
+      const shoulder = new V(s * 0.176, 0.551, 0.016),
+        elbow = new V(s * 0.329, 0.366, 0.014),
+        hand = new V(s * 0.453, 0.257, 0.185);
+      const a = onBody(shoulder);
+      const e = a
         .clone()
-        .add(new V(0.255 * s, -0.17 - s * lean * 0.18, -0.17 * s));
-      this.link(8 + i * 2, shoulder, elbow, 0.074);
-      const wrist = elbow
+        .add(new V(0.192 * s, -0.146 - 0.1 * lean * s, -0.09 * s));
+      const wrist = e
         .clone()
-        .add(new V(0.2 * s + 0.056, -0.12 + s * 0.084, -0.12 * s));
-      this.link(9 + i * 2, elbow, wrist, 0.052);
-      this.link(
-        14 + i,
-        wrist,
-        wrist.clone().add(new V(0.094 * s, -0.048, 0.05)),
-        0.043,
+        .add(new V(0.18 * s + 0.033, -0.127 - 0.09 * low, 0.06));
+      this.segment(j, shoulder, elbow, a, e);
+      this.segment(j + 1, elbow, hand, e, wrist);
+      const thigh = new V(s * 0.115, 0.051, 0.013),
+        knee = new V(0.166 * s, -0.387, 0.034),
+        ankle = new V(s * 0.231, -0.782, 0);
+      const top = onBody(thigh),
+        foot = new V(s * 0.325, 0.143, -0.052);
+      const mid = top.clone().lerp(foot, 0.53);
+      const axis = foot.clone().sub(top);
+      const bend = new V(0.34 - 0.29 * s, 0, 1)
+        .projectOnPlane(axis.normalize())
+        .normalize();
+      mid.addScaledVector(
+        bend,
+        Math.sqrt(
+          Math.max(0.012, 0.42 ** 2 - top.distanceToSquared(foot) * 0.25),
+        ),
       );
+      this.segment(j + 2, thigh, knee, top, mid);
+      this.segment(j + 3, knee, ankle, mid, foot);
+      const shoe = this.bones[j + 4];
+      shoe.quaternion.setFromAxisAngle(up, s > 0 ? 0.62 : 0.06);
+      shoe.position.copy(foot).sub(ankle.applyQuaternion(shoe.quaternion));
     }
     this.body.visible = !pov;
     this.root.position.copy(b.position);

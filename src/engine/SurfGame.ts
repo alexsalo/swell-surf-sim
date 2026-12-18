@@ -53,7 +53,7 @@ export class SurfGame {
     const w = this.host.clientWidth,
       h = this.host.clientHeight;
     this.renderer.setPixelRatio(
-      Math.min(devicePixelRatio, 1.6, Math.sqrt(2200000 / (w * h))),
+      Math.min(devicePixelRatio, 2, Math.sqrt(3900000 / (w * h))),
     );
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
@@ -120,7 +120,7 @@ export class SurfGame {
     this.sync();
   }
   nextWave() {
-    this.reef.distance += 32;
+    this.reef.newSet();
     this.ride.reset(this.reef);
     this.rider.trail.fill(-100);
     this.cut = true;
@@ -130,7 +130,7 @@ export class SurfGame {
     this.paused = false;
     this.sound();
     this.rider.trail.fill(-100);
-    this.reef.distance = this.reef.tahiti ? -10 : -54;
+    this.reef.newSet();
     this.ride.reset(this.reef);
     this.cut = true;
     this.sync();
@@ -187,13 +187,19 @@ export class SurfGame {
             trim,
             this.pump || this.keys.has('Space'),
             this.tap && i === 0,
+            pov,
           );
+        if (b.wipe) {
+          this.cut = true;
+          this.rider.trail.fill(-100);
+        }
         this.tap = false;
         this.rider.update(r, b, dt, pov);
       } else r.distance += dt * 2;
       if (this.started) this.sea.uniforms.rider.value.copy(p);
       else this.sea.uniforms.rider.value.y = -100;
       this.sea.update(r);
+      this.sea.reflect(this.renderer, this.scene);
     }
     this.rider.root.visible = this.started;
     this.rider.drops.visible = this.started;
@@ -211,7 +217,7 @@ export class SurfGame {
         .add(
           new T.Vector3(
             -0.23,
-            1.02 - 0.16 * Math.abs(b.lean) - this.tuck * 0.29,
+            0.95 - 0.16 * Math.abs(b.lean) - this.tuck * 0.29,
             0.18 + b.normal.z * 0.34,
           ),
         );
@@ -286,7 +292,8 @@ export class SurfGame {
         cameraMode: this.cam,
         waveSize: r.size,
         muted: this.muted,
-        phase: 'ride',
+        phase: b.wipe ? 'wipeout' : 'ride',
+        warning: b.warning && pov,
         speedKnots: b.speed * 1.94384,
         waveHeightFt: profile.h * 3.28,
         sectionHint:
@@ -319,6 +326,11 @@ export class SurfGame {
         o.material.dispose();
       }
     });
+    this.sea.environment.dispose();
+    this.sea.profiles.dispose();
+    this.sea.uniforms.panorama.value.dispose();
+    this.rider.skin?.skeleton.dispose();
+    this.rider.root.removeFromParent();
     this.sea.uniforms.noiseMap.value.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

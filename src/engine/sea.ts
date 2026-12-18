@@ -4,7 +4,7 @@ const common = `
 uniform float travel, tahiti;
 uniform vec3 rider;
 uniform vec3 tracks[8];
-uniform sampler2D noiseMap;
+uniform sampler2D noiseMap,panorama;
 varying vec3 world;
 float n(vec2 p){return texture2D(noiseMap,p/256.).r;}
 float fb(vec2 p){return .51*n(p)+.27*n(p*2.11)+.14*n(p*4.36)+.08*n(p*9.12);}
@@ -15,12 +15,12 @@ vec3 sky(vec3 d){
   vec3 c=mix(horizon,vec3(.065,.22,.40),1.-exp(-h*4.7));
   float s=max(0.,dot(d,sun()));
   c+=vec3(1.,.67,.27)*(.33*pow(s,14.)+.49*pow(s,155.)+2.*smoothstep(.99978,.99992,s));
-  vec2 uv=d.xz/(h+.045)*vec2(1.7,3.)+travel*.0008;
-  float cloud=fb(uv+fb(uv*2.))+.25*(fb(uv*6.)-.5);
-  c+=vec3(.19,.09,.049)*(fb(uv*vec2(.86,2.6))-.5);
-  float glow=pow(s,9.);
-  c+=vec3(.14,.09,.045)*glow;
-  c=mix(c,mix(vec3(1.,.77,.64)+glow*.24,vec3(.21,.29,.42),smoothstep(.52,.81,cloud)),smoothstep(.48,.65,cloud)*.83*smoothstep(.01,.12,h));
+  float az=atan(d.z,d.x)-atan(sun().z,sun().x);
+  vec2 eq=vec2(.609+az*.159155,.501+asin(clamp(d.y,0.,1.))*.31831);
+  vec3 photo=texture2D(panorama,eq).rgb;
+  vec3 warm=mix(vec3(1.14,.85,.72),vec3(.84,.97,1.12),smoothstep(.0,.49,h));
+  c=mix(c,photo*warm,.85*smoothstep(.0,.026,h)*step(.02,photo.r));
+  c+=vec3(1.,.76,.47)*(.34*pow(s,45.)+1.6*smoothstep(.99982,.99996,s));
   return c;
 }`;
 const vertexShader = `
@@ -36,6 +36,7 @@ const water =
   common +
   `
 varying vec3 norm,data;
+uniform samplerCube coastline;
 void main(){
  vec3 V=normalize(cameraPosition-world);
  float dist=distance(cameraPosition,world);
@@ -61,7 +62,7 @@ void main(){
  body+=transmission*(.22+thin*.92)*(.27+veins);
  body+=vec3(.19,.33,.32)*pow(thin,3.)*(veins+.15);
  body*=1.-data.z*.39*(1.-thin);
- vec3 reflection=mix(vec3(.055,.22,.29),sky(R),smoothstep(-.16,.12,R.y));
+ vec3 reflection=mix(vec3(.055,.22,.29),textureCube(coastline,R).rgb,smoothstep(-.16,.12,R.y));
  float facing=clamp(dot(N,V),0.,1.);
  float sheen=pow(1.-facing,1.6);
  vec3 col=mix(body,reflection,.036+.52*edge+.33*sheen);
@@ -95,20 +96,95 @@ void main(){
  col+=vec3(.42,.62,.66)*spindrift;
  col+=vec3(.24,.32,.34)*smoothstep(.72,.95,bubbles)*smoothstep(.06,.47,froth);
  col=mix(col,mix(vec3(.36,.58,.69),vec3(1.,.99,.96),lace+.24*N.y+.22*bubbles),mask);
- float sheet=smoothstep(1.46,1.88,data.x)*data.z;
+ float sheet=smoothstep(1.52,1.86,data.x)*data.z;
  col=mix(col,vec3(.74,.91,.93),sheet*(.25+.46*bubbles));
  float haze=1.-exp(-dist*.0045);
  col=mix(col,mix(vec3(.74,.74,.78),vec3(1.,.78,.59),pow(max(dot(-V,sun()),0.),5.)),haze);
  col+=vec3(1.,.63,.34)*pow(max(0.,dot(-V,sun())),26.)*.12;
  // Fade the last few centimetres into wind-shredded filaments.
- float strands=n(vec2(uv.x*41.,world.y*3.7+travel))+n(vec2(uv.x*108.,world.y*16.+travel))*.49;
- float sprayEdge=data.x+.067*(strands-.72)+.036*(lace-.5);
- float coverage=1.-smoothstep(1.77,1.89,sprayEdge);
+ vec2 turbulent=vec2(uv.x*12.,world.y*9.+travel*2.2);
+ float strands=fb(turbulent+3.*swell+1.2*ripple)+.46*n(turbulent*4.5);
+ col=mix(col,vec3(.78,.9,.96),sheet*.47*smoothstep(.2,.95,strands));
+ float sprayEdge=data.x+.092*(strands-.72)+.047*(lace-.5);
+ float coverage=1.-smoothstep(1.826,1.893,sprayEdge);
  if(coverage<.02)discard;
  gl_FragColor=vec4(col,coverage);
 }`;
+// Per-column profiles from Reef drive a dense GPU sheet; the smaller
+// collision grid samples the same curve on the CPU.
+const sheetVertex = `
+uniform sampler2D profiles;
+uniform float travel;
+varying vec3 world,norm,data;
+vec3 surface(float x,float u,vec4 p){
+ float h=p.x,curl=p.y,broken=p.z;
+ float a=clamp(u,0.,1.)*1.570796;
+ float t=max(u-1.,0.)*(.32+.68*curl*curl);
+ float arc=3.54*t;
+ float y=h*(1.-cos(a))*(1.-.32*curl);
+ float z=h*(1.75-.69*curl)*(1.-sin(a))-min(u,0.)*6.;
+ y+=h*(.32*curl*sin(arc)-.55*t*t*(1.-curl)-.81*curl*t*t*t*t-p.w*smoothstep(0.,.43,t)*.81);
+ z+=h*(.54*curl*(1.-cos(arc))-.78*t*(1.-curl)*(1.-curl)-p.w*smoothstep(0.,.75,t)*.45);
+ float d=x+travel;
+ float n=sin(d*1.7+z*2.3)+.48*sin(d*3.8-z*4.6)+.24*cos(d*7.8+z*9.);
+ float foam=broken*smoothstep(-.35,.64,u);
+ z+=foam*h*(.65+.105*n)+.035*sin(d*.62);
+ y+=n*(.015+.12*foam+.066*t*t)+(.12*sin(.56*z+travel*.47+x*.16)+.06*sin(z*1.44-d*.32))*(1.-smoothstep(-1.,.15,u));
+ float fall=smoothstep(1.52,1.9,u)*curl;
+ float finger=.5*sin(d*4.4)+.32*cos(d*8.2)+.18*sin(d*13.7);
+ y-=fall*h*(.205+.015*finger);
+ z+=fall*(.012*finger+.012*n);
+ return vec3(x,y,z);
+}
+void main(){
+ int i=int(position.z);
+ vec4 p=texelFetch(profiles,ivec2(i,0),0);
+ float x=position.x,u=position.y;
+ world=surface(x,u,p);
+ vec4 nextP=texelFetch(profiles,ivec2(min(i+1,512),0),0);
+ float s=float(i+1)/256.-1.;
+ float nextX=8.+23.*s+142.*s*s*s*s*s*s*s;
+ vec3 along=surface(nextX,u,nextP)-world;
+ vec3 across=surface(x,u+.003,p)-world;
+ norm=normalize(cross(along,across));
+ float foam=.22*smoothstep(.87,1.04,u)*(1.-smoothstep(1.04,1.2,u))+.19*p.y*smoothstep(1.34,1.82,u)+p.z*smoothstep(-1.,.35,u)+.34*smoothstep(.94,1.13,u)*(1.-smoothstep(1.13,1.38,u));
+ data=vec3(u,foam,p.y);
+ gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
+}`;
 export class Sea {
+  // Cache the distant landscape and sky in all directions. The moving
+  // water samples the cube at the reflected viewing angle per fragment.
+  environment = new T.WebGLCubeRenderTarget(512, {
+    generateMipmaps: true,
+    minFilter: T.LinearMipmapLinearFilter,
+  });
+  capture = new T.CubeCamera(0.1, 500, this.environment);
+  captured = '';
+  reflect(renderer: T.WebGLRenderer, scene: T.Scene) {
+    const key =
+      this.uniforms.tahiti.value + ':' + this.uniforms.panorama.value.version;
+    if (key === this.captured) return;
+    this.captured = key;
+    this.capture.layers.set(2);
+    this.capture.position.set(0, 1, 0);
+    this.capture.update(renderer, scene);
+  }
+  profiles = new T.DataTexture(
+    new Float32Array(513 * 4),
+    513,
+    1,
+    T.RGBAFormat,
+    T.FloatType,
+  );
   uniforms = {
+    profiles: { value: this.profiles },
+    coastline: { value: this.environment.texture },
+    panorama: {
+      value:
+        typeof document === 'undefined'
+          ? new T.Texture()
+          : new T.TextureLoader().load('/sky.webp'),
+    },
     tracks: {
       value: Array.from({ length: 8 }, () => new T.Vector3(0, -100, 0)),
     },
@@ -124,16 +200,17 @@ export class Sea {
     },
   };
   geo = new T.BufferGeometry();
-  nx = 284;
-  ny = 104;
+  nx = 128;
+  ny = 48;
   positions = new T.BufferAttribute(
     new Float32Array((this.nx + 1) * (this.ny + 1) * 3),
     3,
   );
-  info = this.positions.clone();
+
   plume = new T.BufferAttribute(new Float32Array(3600 * 3), 3);
   land = new T.Group();
   constructor(scene: T.Scene) {
+    this.uniforms.panorama.value.wrapS = T.RepeatWrapping;
     const tex = this.uniforms.noiseMap.value;
     tex.magFilter = T.LinearFilter;
     tex.minFilter = T.LinearMipMapLinearFilter;
@@ -155,19 +232,19 @@ export class Sea {
         }),
       ),
     );
-    const indices = [];
-    for (let i = 0; i < this.nx; i++)
-      for (let j = 0; j < this.ny; j++) {
-        const a = i * (this.ny + 1) + j,
-          b = a + this.ny + 1;
-        indices.push(a, b, a + 1, b, b + 1, a + 1);
+    scene.children[scene.children.length - 1].layers.enable(2);
+    this.geo.copy(new T.PlaneGeometry(1, 1, 128, 512));
+    const grid = this.geo.attributes.position;
+    for (let i = 0; i <= 512; i++) {
+      const s = i / 256 - 1;
+      for (let j = 0; j <= 128; j++) {
+        const u = j < 24 ? -15.7 * ((24 - j) / 24) ** 3 : (j - 24) / 55;
+        grid.setXYZ(i * 129 + j, 8 + 23 * s + 142 * s ** 7, u, i);
       }
-    this.geo.setAttribute('position', this.positions);
-    this.geo.setAttribute('info', this.info);
-    this.geo.setIndex(indices);
+    }
     const mat = new T.ShaderMaterial({
       uniforms,
-      vertexShader,
+      vertexShader: sheetVertex,
       fragmentShader: water,
       alphaToCoverage: true,
       side: T.DoubleSide,
@@ -178,7 +255,14 @@ export class Sea {
       .rotateX(-Math.PI / 2)
       .translate(0, -0.32, 0);
     floor.setAttribute('info', new T.BufferAttribute(new Float32Array(12), 3));
-    scene.add(sheet, new T.Mesh(floor, mat), this.land);
+    scene.add(
+      sheet,
+      new T.Mesh(
+        floor,
+        new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader: water }),
+      ),
+      this.land,
+    );
     const mist = new T.BufferGeometry();
     mist.setAttribute('position', this.plume);
     const spray = new T.Points(
@@ -257,6 +341,7 @@ export class Sea {
         ),
       );
     }
+    this.land.children.forEach((m) => m.layers.enable(2));
   }
   // Test only the mesh columns between the subject and lens. If the
   // curtain closes across the line of sight, track from within the tube.
@@ -274,7 +359,7 @@ export class Sea {
       if (this.positions.getX(i * stride) > Math.max(eye.x, board.x)) break;
       if (this.positions.getX((i + 1) * stride) < Math.min(eye.x, board.x))
         continue;
-      for (let j = 31; j < this.ny; j++) {
+      for (let j = 0; j < this.ny; j++) {
         const offset = i * stride + j;
         a.fromBufferAttribute(this.positions, offset);
         b.fromBufferAttribute(this.positions, offset + stride);
@@ -310,24 +395,20 @@ export class Sea {
     this.uniforms.travel.value = r.distance;
     this.uniforms.tahiti.value = +r.tahiti;
     const v = new T.Vector3();
+    const values = this.profiles.image.data as Float32Array;
+    for (let i = 0; i <= 512; i++) {
+      const p = r.profile(this.geo.attributes.position.getX(i * 129));
+      values[i * 4] = p.h;
+      values[i * 4 + 1] = p.curl;
+      values[i * 4 + 2] = p.broken;
+      values[i * 4 + 3] = p.closing;
+    }
+    this.profiles.needsUpdate = true;
     for (let i = 0; i <= this.nx; i++) {
-      const s = (i / this.nx) * 2 - 1,
-        x = 8 + 35 * s + 130 * s ** 7;
-      const profile = r.profile(x);
+      const profile = r.profile(-6 + i * 0.32);
       for (let j = 0; j <= this.ny; j++) {
-        const u =
-          j < 32
-            ? -((32 - j) / 32) * (0.7 + 15 * ((32 - j) / 32) ** 3)
-            : (j - 32) / 38;
-        r.point(profile, u, v);
-        const idx = i * (this.ny + 1) + j;
-        v.toArray(this.positions.array, idx * 3);
-        const foam =
-          0.22 * smoothstep(u, 0.87, 1.04) * (1 - smoothstep(u, 1.04, 1.2)) +
-          0.19 * profile.curl * smoothstep(u, 1.34, 1.82) +
-          profile.broken * smoothstep(u, -1, 0.35) +
-          0.34 * smoothstep(u, 0.94, 1.13) * (1 - smoothstep(u, 1.13, 1.38));
-        this.info.setXYZ(idx, u, foam, profile.curl);
+        r.point(profile, j * 0.04, v);
+        v.toArray(this.positions.array, (i * (this.ny + 1) + j) * 3);
       }
     }
     // Recycle along the crest in reef coordinates so the wind carries the
@@ -359,7 +440,5 @@ export class Sea {
       v.toArray(this.plume.array, 3 * i);
     }
     this.plume.needsUpdate = true;
-    this.info.needsUpdate = this.positions.needsUpdate = true;
-    this.geo.computeVertexNormals();
   }
 }

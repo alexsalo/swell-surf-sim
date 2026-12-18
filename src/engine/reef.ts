@@ -6,6 +6,30 @@ const { sin, cos, PI } = Math;
 // u measures travel across the face. Above 1 the sheet rolls over the rider.
 export class Reef {
   distance = 0;
+  seed = 0;
+  newSet() {
+    this.seed = Math.floor(Math.random() * 65536);
+    this.distance = this.tahiti ? -10 : -54;
+  }
+  // Fixed reef coordinates: a pinch seen ahead arrives at the board later.
+  section(d: number) {
+    d += this.tahiti ? 10 : 54;
+    const index = Math.floor(d / 82);
+    const rand = (a: number) => {
+      const v = sin((index + this.seed) * 127.1 + a) * 43758.545;
+      return v - Math.floor(v);
+    };
+    const offset = d - index * 82 - (46 + rand(1) * 14);
+    const pinch =
+      (1 - smoothstep(Math.abs(offset), 2, 13 + rand(2) * 8)) *
+      (rand(3) < 0.3 ? 0.12 : 0.76 + rand(3) * 0.3);
+    return {
+      pinch,
+      bend:
+        sin(0.094 * d + this.seed) * 0.13 +
+        sin(0.158 * d + this.seed * 0.71) * 0.09,
+    };
+  }
   tahiti = false;
   size: WaveSizeId = 'overhead';
   get height() {
@@ -19,7 +43,8 @@ export class Reef {
   }
   profile(x: number) {
     const d = this.distance + x;
-    const pulse = 0.68 * sin(0.057 * d) + 0.32 * sin(0.107 * d + 0.8);
+    const { pinch, bend } = this.section(d);
+    const pulse = bend + 0.68 * sin(0.057 * d) + 0.32 * sin(0.107 * d + 0.8);
     const h =
       this.height *
       (1 + 0.14 * pulse + 0.044 * sin(0.32 * d)) *
@@ -27,6 +52,7 @@ export class Reef {
       (0.5 + 0.5 * smoothstep(x, -12, 1));
     const hollow = smoothstep(
       pulse +
+        pinch * 1.52 +
         (this.tahiti ? 0.58 : 0) +
         (this.size === 'heavy' ? 0.32 : this.size === 'fun' ? -0.72 : 0),
       -0.14,
@@ -36,7 +62,8 @@ export class Reef {
     const curl =
       (1 - smoothstep(x, 3 + hollow * 4.9, 9 + hollow * 11)) *
       (0.08 + 0.92 * hollow * smoothstep(h, 1.65, 2.48));
-    return { h, curl, broken, width: h * (1.75 - 0.69 * curl), x };
+    const closing = smoothstep(curl, 0.58, 0.98) * pinch;
+    return { h, curl, closing, broken, width: h * (1.75 - 0.69 * curl), x };
   }
   // Keep a corridor between the trough, the pitching curtain and the lip.
   // Use the same profile for assisted steering and hard travel limits.
@@ -71,6 +98,11 @@ export class Reef {
           0.81 * curl * t ** 4);
       z += h * (0.54 * curl * (1 - cos(arc)) - 0.78 * t * (1 - curl) ** 2);
     }
+    // A pinching section drives the ceiling down and the lip inward.
+    if (t > 0) {
+      y -= p.closing * h * smoothstep(t, 0, 0.43) * 0.81;
+      z -= p.closing * h * smoothstep(t, 0, 0.75) * 0.45;
+    }
     const d = x + this.distance;
     const noise =
       sin(d * 1.7 + z * 2.3) +
@@ -95,6 +127,8 @@ export class Reef {
   }
 }
 export class Ride {
+  wipe = 0;
+  warning = false;
   x = 7;
   u = 0.76;
   angle = -0.48;
@@ -146,7 +180,11 @@ export class Ride {
   }
   reset(reef: Reef) {
     const beat = this.beat;
-    Object.assign(this, new Ride(), { beat, speed: reef.peel + 1 });
+    Object.assign(this, new Ride(), {
+      position: this.position,
+      beat,
+      speed: reef.peel + 1,
+    });
     this.contact(reef);
   }
   move(name: string) {
@@ -160,12 +198,21 @@ export class Ride {
     trim: number,
     pump: boolean,
     tap: boolean,
+    pov = false,
   ) {
     r.distance += r.peel * dt;
+    if (this.wipe > 0) {
+      this.wipe = Math.max(0, this.wipe - dt);
+      if (!this.wipe) {
+        r.newSet();
+        this.reset(r);
+      }
+      return;
+    }
     this.age += dt;
     this.timer -= dt;
     const { low, high, tube } = r.limits(this.x);
-    const behind = 1 - smoothstep(this.x, 2.15, 5);
+    const behind = pov ? 0 : 1 - smoothstep(this.x, 2.15, 5);
     const ahead = smoothstep(this.x, 20, 27);
     if (this.u > high - 0.08 && steer > 0 && tube > 0.2) steer *= 0.24;
     if (this.u < low + 0.085 && steer < 0) steer *= 0.18;
@@ -207,15 +254,23 @@ export class Ride {
       if (old < 0 && this.angle >= 0 && this.u < 0.32 && steer > 0.25)
         this.move('Bottom turn');
       const gravity = -5.3 * sin(this.angle) * sin(this.u * 1.57);
-      const target =
-        r.peel + 0.13 + trim * 4.2 - 0.19 * (this.x - (r.tahiti ? 5 : 9));
+      const target = r.peel + trim * 5.6 - 0.036 * (this.x - 8);
       this.speed = clamp(
         this.speed +
-          dt * (gravity + (target - this.speed) * 1.04 - 0.68 * this.lean ** 2),
+          dt * (gravity + (target - this.speed) * 1.72 - 0.68 * this.lean ** 2),
         3,
         17,
       );
       this.u += (dt * this.speed * sin(this.angle)) / (p.h * 2.1 + 1);
+      if (
+        pov &&
+        this.age > 0.85 &&
+        tube > 0.83 &&
+        (this.u > high || this.u < low) &&
+        Math.abs(steer) > 0.3
+      ) {
+        this.wipe = 1.35;
+      }
       if (this.u > high) {
         this.u = high;
         if (this.angle > 1.65) {
@@ -251,6 +306,7 @@ export class Ride {
       this.angle = damp(this.angle, 0, behind * 11, dt);
       this.speed = damp(this.speed, r.peel + 1.3, behind * 5, dt);
     }
+    if (pov && this.x < 2.16) this.wipe = 1.35;
     this.contact(r);
     const profile = r.profile(this.x);
 
@@ -260,6 +316,30 @@ export class Ride {
       this.position.z + 0.15 < profile.h * (1.75 * profile.curl - 0.9) &&
       profile.h > 1.85 &&
       !this.air;
+    this.warning = false;
+    if (pov && this.x < 14 && r.height > 1.95) {
+      for (let m = 4; m <= 24; m += 3) {
+        if (r.section(r.distance + this.x + m).pinch > 0.52)
+          this.warning = true;
+      }
+      // Test the lip arc against the rider's head and shoulders.
+      if (this.age > 1.75 && profile.curl > 0.65 && !this.air) {
+        const lip = new Vector3();
+        for (let j = 1; j <= 32; j++) {
+          r.point(profile, 1 + j * 0.0279, lip);
+          if (
+            lip.z > this.position.z - 0.11 &&
+            lip.z < this.position.z + 0.43 &&
+            lip.y < this.position.y + 0.79 &&
+            lip.y > this.position.y - 0.1
+          ) {
+            this.wipe = 1.35;
+            break;
+          }
+        }
+        if (profile.closing > 0.59) this.wipe = 1.35;
+      }
+    }
     this.tube = covered ? this.tube + dt : 0;
 
     this.beat = damp(

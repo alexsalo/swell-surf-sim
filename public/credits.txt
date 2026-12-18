@@ -1,0 +1,4 @@
+Sky texture derived from Kloppenheim 06 (Pure Sky), Poly Haven, CC0.
+https://polyhaven.com/a/kloppenheim_06_puresky
+Surfer geometry derived from MakeHuman hm08 base.obj, CC0, Data Collection AB and contributors.
+https://github.com/makehumancommunity/makehuman/blob/master/makehuman/data/3dobjs/base.obj

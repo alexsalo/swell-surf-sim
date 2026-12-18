@@ -100,8 +100,8 @@ export const App: React.FC = () => {
     }
   };
   const controls = isTouchDevice
-    ? 'Drag to carve and trim · Hold pump at the lip for air'
-    : 'A / D   Drop / climb      W / S   Drive / stall      Space   Pump · Hold for air      C   Camera';
+    ? 'Stick ↑ accelerate · ↓ stall · ← drop · → climb · Hold pump for air'
+    : 'A / D   Drop / climb      W / S   Accelerate / stall      Space   Pump · Hold for air      C   Camera';
   return (
     <main>
       <div className="absolute inset-0" ref={canvasHostRef} />
@@ -244,6 +244,17 @@ export const App: React.FC = () => {
                   <Heart size={13} fill="#ff806e" /> {hud.bpm} bpm
                 </div>
               </div>
+              {hud.phase === 'wipeout' ? (
+                <div className="wash">
+                  Wipeout<small>Next wave</small>
+                </div>
+              ) : (
+                hud.warning && (
+                  <div className="pinch">
+                    Closing ahead · {isTouchDevice ? '↑' : 'W / ↑'} accelerate
+                  </div>
+                )
+              )}
               <aside>
                 {hud.phase === 'wipeout'
                   ? 'Wipeout'
