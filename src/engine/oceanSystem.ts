@@ -2,18 +2,19 @@ import * as THREE from 'three';
 import type { SpotConfig } from '../types';
 import { WaveField } from './waveMath';
 
-const WAVE_SEGMENTS_X = 164;
-const WAVE_SEGMENTS_U = 72;
-const LIP_SEGMENTS_X = 140;
-const LIP_SEGMENTS_V = 22;
+const WAVE_SEGMENTS_X = 148;
+const WAVE_SEGMENTS_U = 64;
+const LIP_SEGMENTS_X = 128;
+const LIP_SEGMENTS_V = 18;
 const X_MIN = -58;
 const X_MAX = 96;
 
 function mapIndexToU(j: number, count: number): number {
   const t = j / count;
-  if (t < 0.16) return (t / 0.16) * 0.24;
-  if (t < 0.74) return 0.24 + ((t - 0.16) / 0.58) * 0.48;
-  return 0.72 + ((t - 0.74) / 0.26) * 0.28;
+  // Concentrate mesh resolution tightly across the concave wave wall & crest
+  if (t < 0.14) return (t / 0.14) * 0.24;
+  if (t < 0.78) return 0.24 + ((t - 0.14) / 0.64) * 0.48;
+  return 0.72 + ((t - 0.78) / 0.22) * 0.28;
 }
 
 const SHARED_OCEAN_FRAGMENT = /* glsl */ `
@@ -30,29 +31,53 @@ const SHARED_OCEAN_FRAGMENT = /* glsl */ `
   uniform vec3 uSkyZenith;
   uniform vec3 uFogColor;
   uniform float uFogDensity;
+  uniform float uReefClarity;
+
+  const float PI = 3.14159265359;
 
   float hash21(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 34.23);
-    return fract(p.x * p.y);
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  // Smooth C2 quintic value noise returning (value, d/dx, d/dy) analytically — ZERO finite-diff stepping!
+  vec3 noised(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+
+    float k1 = b - a;
+    float k2 = c - a;
+    float k4 = a - b - c + d;
+
+    float val = a + k1 * u.x + k2 * u.y + k4 * u.x * u.y;
+    vec2 grad = du * vec2(k1 + k4 * u.y, k2 + k4 * u.x);
+    return vec3(val, grad);
   }
 
   float vnoise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-      u.y
-    );
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
   }
 
-  float fbm(vec2 p) {
+  float fbm3(vec2 p) {
     float v = 0.0;
     float a = 0.5;
     mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
       v += a * vnoise(p);
       p = rot * p * 2.04;
       a *= 0.5;
@@ -60,85 +85,269 @@ const SHARED_OCEAN_FRAGMENT = /* glsl */ `
     return v;
   }
 
-  vec3 computeWaterNormal(vec3 baseNormal, vec3 wp, float foamAmt) {
-    vec2 p = vec2(wp.x + uReefDist, wp.z + uTime * 3.0);
-    float eps = 0.2;
-
-    float h0 =
-      vnoise(p * 0.22 + vec2(0.0, -uTime * 0.5)) * 0.55 +
-      vnoise(p * 0.68 + vec2(uTime * 0.32, -uTime * 0.95)) * 0.30 +
-      vnoise(p * 1.85 - vec2(uTime * 0.55, uTime * 1.4)) * 0.15;
-
-    float hx =
-      vnoise((p + vec2(eps, 0.0)) * 0.22 + vec2(0.0, -uTime * 0.5)) * 0.55 +
-      vnoise((p + vec2(eps, 0.0)) * 0.68 + vec2(uTime * 0.32, -uTime * 0.95)) * 0.30 +
-      vnoise((p + vec2(eps, 0.0)) * 1.85 - vec2(uTime * 0.55, uTime * 1.4)) * 0.15;
-
-    float hz =
-      vnoise((p + vec2(0.0, eps)) * 0.22 + vec2(0.0, -uTime * 0.5)) * 0.55 +
-      vnoise((p + vec2(0.0, eps)) * 0.68 + vec2(uTime * 0.32, -uTime * 0.95)) * 0.30 +
-      vnoise((p + vec2(0.0, eps)) * 1.85 - vec2(uTime * 0.55, uTime * 1.4)) * 0.15;
-
-    float drawLine = vnoise(vec2((wp.x + uReefDist) * 1.35, wp.y * 0.48 - uTime * 1.7));
-    float strength = 0.34 * (1.0 - foamAmt * 0.72);
-    vec3 grad = vec3((hx - h0) / eps, 0.0, (hz - h0) / eps + (drawLine - 0.5) * 0.18);
-
-    return normalize(baseNormal - grad * strength);
+  // Fast dual-wave interference tropical underwater sun caustics (zero loops, sharp sparkling webs!)
+  float sampleCaustics(vec2 p) {
+    vec2 a = p * 1.15 + vec2(uTime * 0.45, -uTime * 0.32);
+    vec2 b = mat2(0.76, -0.65, 0.65, 0.76) * p * 1.52 + vec2(-uTime * 0.36, uTime * 0.48);
+    float w1 = abs(sin(a.x + sin(a.y * 1.1 + uTime * 0.4)) + cos(a.y + cos(a.x * 0.9 - uTime * 0.3)));
+    float w2 = abs(sin(b.x + cos(b.y * 1.2 - uTime * 0.5)) + cos(b.y + sin(b.x * 1.05 + uTime * 0.35)));
+    float c1 = pow(clamp(1.0 - w1 * 0.55, 0.0, 1.0), 3.0);
+    float c2 = pow(clamp(1.0 - w2 * 0.55, 0.0, 1.0), 3.0);
+    return clamp(c1 * 0.65 + c2 * 0.55, 0.0, 1.0);
   }
 
-  vec3 shadeOcean(vec3 wp, vec3 geomNormal, float foamAmt, float thinness, bool isBackFace) {
-    vec3 N = normalize(geomNormal);
-    if (isBackFace) N = -N;
-    N = computeWaterNormal(N, wp, foamAmt);
+  // Fast ridged cellular seafoam lace (crisp bubble webbing without Voronoi 3x3 loops!)
+  float sampleFoamLace(vec2 p) {
+    float n1 = 1.0 - abs(vnoise(p * 0.65 + vec2(0.0, uTime * 0.45)) * 2.0 - 1.0);
+    float n2 = 1.0 - abs(vnoise(mat2(0.8, 0.6, -0.6, 0.8) * p * 1.75 - vec2(uTime * 0.35, uTime * 0.95)) * 2.0 - 1.0);
+    float n3 = vnoise(p * 3.6 + vec2(uTime * 0.4, -uTime * 1.4));
+    return clamp(pow(n1, 2.2) * 0.58 + pow(n2, 2.0) * 0.42 + n3 * 0.18, 0.0, 1.0);
+  }
 
+  // Matching physically-inspired atmospheric sky + sunlit cumulus clouds for water reflections!
+  vec3 evalReflectionSky(vec3 dir) {
+    vec3 d = normalize(dir);
+    float elev = clamp(d.y, 0.0, 1.0);
+    vec3 sky = mix(uSkyHorizon, uSkyZenith, pow(elev, 0.52));
+
+    float horizonGlow = pow(1.0 - elev, 5.5);
+    sky = mix(sky, mix(uSkyHorizon, uSunColor, 0.28), horizonGlow * 0.55);
+
+    vec3 L = normalize(uSunDir);
+    float sunDot = max(dot(d, L), 0.0);
+    sky += uSunColor * (pow(sunDot, 7.0) * 0.36 + pow(sunDot, 48.0) * 0.65);
+    sky += uSunColor * smoothstep(0.9985, 0.9996, sunDot) * 5.0;
+
+    if (d.y > 0.02) {
+      vec2 cloudUv = d.xz / (d.y + 0.18) * 1.12 + vec2(uTime * 0.008, -uTime * 0.003);
+      float c = vnoise(cloudUv) * 0.68 + vnoise(cloudUv * 2.3 + vec2(3.1, -1.7)) * 0.32;
+      float mask = smoothstep(0.47, 0.78, c) * smoothstep(0.02, 0.18, d.y) * (1.0 - smoothstep(0.62, 0.94, d.y));
+      vec3 cloudCol = mix(mix(uSkyZenith * 0.65, uSkyHorizon * 0.8, 0.5), mix(vec3(0.98, 0.99, 1.0), uSunColor * 1.15, 0.35 + 0.45 * sunDot * sunDot), smoothstep(0.45, 0.78, c));
+      sky = mix(sky, cloudCol, mask * 0.58);
+    }
+
+    // Subtle dark-emerald reflection of the distant Tahitian coastal massif when reflecting toward -Z
+    float coastBand = smoothstep(-0.02, 0.06, d.y) * (1.0 - smoothstep(0.06, 0.22, d.y)) * smoothstep(-0.1, -0.75, d.z);
+    sky = mix(sky, mix(uDeepColor, vec3(0.08, 0.22, 0.19), 0.55), coastBand * 0.30);
+
+    return sky;
+  }
+
+  // Anti-aliased multi-scale analytic ocean normal perturbation (ZERO moiré at any distance!)
+  void computeWaterMicroSurface(
+    vec3 baseNormal,
+    vec3 wp,
+    float foamAmt,
+    float dist,
+    float faceSlope,
+    float isBarrelCeiling,
+    out vec3 outNormal,
+    out float outRoughness
+  ) {
+    vec2 p = vec2(wp.x + uReefDist, wp.z + uTime * 2.4);
+    float dist2 = dist * dist;
+
+    // Distance attenuation eliminates far-horizon pixel shimmer completely!
+    float f1Fade = 1.0 / (1.0 + dist2 * 0.00012);
+    float f2Fade = 1.0 / (1.0 + dist2 * 0.00065);
+    float f3Fade = 1.0 / (1.0 + dist2 * 0.00320);
+
+    vec3 n1 = noised(p * 0.14 + vec2(-uTime * 0.18, -uTime * 0.42));
+    vec3 n2 = noised(mat2(0.84, 0.54, -0.54, 0.84) * p * 0.40 + vec2(uTime * 0.26, -uTime * 0.72));
+    vec2 g = n1.yz * (0.14 * 0.50 * f1Fade) + n2.yz * (0.40 * 0.30 * f2Fade);
+
+    if (f3Fade > 0.04) {
+      vec3 n3 = noised(mat2(0.62, -0.78, 0.78, 0.62) * p * 1.18 - vec2(uTime * 0.48, uTime * 1.12));
+      g += n3.yz * (1.18 * 0.14 * f3Fade);
+    }
+
+    // Signature vertical "draw-up" glassy ribs sucked up the concave Teahupo'o face & barrel ceiling!
+    float drawX = 0.0;
+    float drawY = 0.0;
+    if (dist < 62.0) {
+      vec2 drawUv = vec2((wp.x + uReefDist) * 0.95, wp.y * 0.34 - uTime * 1.45);
+      vec3 drawN = noised(drawUv);
+      float drawFade = 1.0 / (1.0 + dist2 * 0.0016);
+      float drawAmt = (0.35 + 0.65 * faceSlope + isBarrelCeiling * 0.55) * drawFade;
+      drawX = drawN.y * 0.26 * drawAmt;
+      drawY = drawN.z * 0.08 * drawAmt;
+    }
+
+    float foamCalm = 1.0 - foamAmt * 0.78;
+    vec3 T = normalize(abs(baseNormal.y) < 0.98 ? cross(vec3(0.0, 1.0, 0.0), baseNormal) : vec3(1.0, 0.0, 0.0));
+    vec3 B = normalize(cross(baseNormal, T));
+
+    vec3 perturb = T * (g.x * 1.18 + drawX) + B * (g.y * 1.18 + drawY);
+    float strength = (isBarrelCeiling > 0.5 ? 0.68 : 0.44) * foamCalm;
+    outNormal = normalize(baseNormal - perturb * strength);
+
+    // Toksvig-style roughness broadening as fine ripples filter out with distance
+    float filteredEnergy = (1.0 - f3Fade) * 0.065 + (1.0 - f2Fade) * 0.04;
+    outRoughness = clamp(0.028 + filteredEnergy + foamAmt * 0.55, 0.025, 0.68);
+  }
+
+  float ggxSpecular(vec3 N, vec3 V, vec3 L, float roughness) {
+    vec3 H = normalize(L + V);
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotL = max(dot(N, L), 0.0);
+    float NdotV = max(dot(N, V), 0.001);
+
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    float D = a2 / max(PI * denom * denom, 1e-5);
+
+    float k = (roughness + 1.0);
+    k = (k * k) * 0.125;
+    float G = (NdotV / (NdotV * (1.0 - k) + k)) * (NdotL / (NdotL * (1.0 - k) + k));
+
+    return (D * G) / max(4.0 * NdotV * NdotL + 0.001, 0.001);
+  }
+
+  vec3 shadeOcean(
+    vec3 wp,
+    vec3 geomNormal,
+    float foamAmt,
+    float thinness,
+    float isBarrelUnderside,
+    float lipV
+  ) {
+    vec3 geomN = normalize(geomNormal);
     vec3 V = normalize(cameraPosition - wp);
     vec3 L = normalize(uSunDir);
+    float dist = length(cameraPosition - wp);
+    float faceSlope = 1.0 - clamp(abs(geomN.y), 0.0, 1.0);
 
-    float NdotV = max(dot(N, V), 0.0);
+    vec3 N;
+    float roughness;
+    computeWaterMicroSurface(geomN, wp, foamAmt, dist, faceSlope, isBarrelUnderside, N, roughness);
+
+    if (dot(N, V) < 0.02) {
+      N = normalize(mix(N, geomN, 0.65));
+    }
+
+    float NdotV = max(dot(N, V), 0.001);
     float NdotL = max(dot(N, L), 0.0);
 
-    float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 4.5);
+    float fresnel = (0.02 + 0.98 * pow(1.0 - NdotV, 5.0)) * mix(1.0, 0.25, roughness);
 
-    float elevBlend = smoothstep(-0.2, 3.8, wp.y);
-    vec3 waterBody = mix(uDeepColor, uMidColor, clamp(elevBlend * 0.88 + thinness * 0.28, 0.0, 1.0));
-    // Natural reef water ambient light bounce so the steep concave face reads richly even when backlit
-    waterBody += uShallowGlow * elevBlend * 0.22;
+    // =========================================================================
+    // 1. SHALLOW TROPICAL CORAL REEF REFRACTION + CAUSTICS + BEER-LAMBERT
+    // =========================================================================
+    float channelDrop = smoothstep(-7.0, -22.0, wp.z);
+    float shallowPotential = (1.0 - channelDrop) * uReefClarity * smoothstep(85.0, 10.0, dist);
 
-    // Backlit subsurface emerald glow localized to the thin upper crest & curling barrel ceiling!
-    float thinPow = pow(clamp(thinness, 0.0, 1.0), 1.85);
-    vec3 backLight = normalize(L + N * 0.38);
-    float sssAngle = pow(clamp(dot(V, -backLight), 0.0, 1.0), 1.9);
-    float barrelUnderGlow = isBackFace ? 0.72 : 0.0;
-    vec3 sss = mix(uShallowGlow, uLipSubsurface, thinPow) * thinPow * (0.34 + 0.78 * sssAngle + barrelUnderGlow);
+    // High-contrast Pacific ocean depth: deep glassy sapphire in trough/lower face, luminous jewel-teal mid-wall!
+    float elevBlend = smoothstep(-0.3, 4.6, wp.y);
+    vec3 scatterBase = mix(uDeepColor, uMidColor, clamp(elevBlend * 0.72 + shallowPotential * 0.34 + thinness * 0.20, 0.0, 1.0));
+    vec3 volumeCol = scatterBase * (0.32 + 0.42 * max(L.y, 0.22) + 0.30 * NdotL);
+    volumeCol += uShallowGlow * (0.05 + 0.12 * shallowPotential) * (0.35 + 0.65 * elevBlend);
 
+    vec3 refractedCol = volumeCol;
+    if (shallowPotential > 0.02 && isBarrelUnderside < 0.5) {
+      vec3 refrDir = refract(-V, N, 0.75);
+      if (length(refrDir) < 0.01) refrDir = -V;
+
+      float reefNoise = vnoise(vec2(wp.x + uReefDist, wp.z) * 0.12);
+      float bedY = mix(-1.85 - reefNoise * 1.4, -18.0, channelDrop);
+      float rayDown = max(-refrDir.y, 0.20);
+      float waterDepth = max(0.45, wp.y - bedY);
+      float opticalDist = min(22.0, waterDepth / rayDown);
+
+      vec2 bedPos = vec2(wp.x + uReefDist, wp.z) + refrDir.xz * min(waterDepth / rayDown, 6.5);
+      float sandPatch = smoothstep(0.44, 0.72, vnoise(bedPos * 0.18));
+      float coralTex = vnoise(bedPos * 0.78);
+      vec3 coralRockCol = mix(vec3(0.14, 0.15, 0.11), vec3(0.32, 0.25, 0.17), coralTex);
+      vec3 sandCol = vec3(0.62, 0.74, 0.68);
+      vec3 seabedCol = mix(coralRockCol, sandCol, sandPatch);
+
+      float caustics = sampleCaustics(bedPos - L.xz * waterDepth * 0.42);
+      float shallowMask = shallowPotential * smoothstep(6.2, 0.4, waterDepth);
+      seabedCol *= (0.42 + 0.50 * max(L.y, 0.25)) + caustics * uSunColor * 1.15 * shallowMask;
+
+      vec3 transmittance = exp(-opticalDist * vec3(0.55, 0.18, 0.11));
+      refractedCol = mix(volumeCol, seabedCol * transmittance + volumeCol * (1.0 - transmittance), clamp(shallowPotential * 0.82, 0.0, 1.0));
+    }
+
+    // =========================================================================
+    // 2. LIQUID-CRYSTAL BARREL CEILING & DUAL-LOBE JEWEL-EMERALD SSS!
+    // =========================================================================
+    float thinCurve = pow(clamp(thinness, 0.0, 1.0), 1.65);
+    vec3 backDir = normalize(L + N * 0.42);
+    float forwardScatter = pow(clamp(dot(V, -backDir), 0.0, 1.0), 2.8);
+    float skyThrough = clamp(0.38 + 0.62 * L.y, 0.0, 1.0);
+
+    vec3 bodyColor;
+    if (isBarrelUnderside > 0.5) {
+      // Rich high-contrast liquid-glass barrel roof: undulating deep cobalt-emerald bands
+      // modulated by sculpted vertical water cords + bright sunlit emerald transmission bands!
+      vec2 roofUv = vec2((wp.x + uReefDist) * 1.45, lipV * 3.8 - uTime * 2.1);
+      float cord1 = vnoise(roofUv);
+      float cord2 = vnoise(roofUv * 2.6 + vec2(3.4, -uTime * 1.6));
+      float waterCord = clamp(cord1 * 0.65 + cord2 * 0.35, 0.0, 1.0);
+
+      // Thick crown (lipV ~ 0.15..0.5) is deep rich translucent emerald-cobalt; thinner edge glows bright jade!
+      float lightWindow = smoothstep(0.22, 0.85, waterCord) * (0.45 + 0.55 * lipV);
+      vec3 deepRoof = mix(uDeepColor * 0.85, uMidColor * 1.05, waterCord * 0.78 + 0.15);
+      vec3 jadeGlow = mix(uShallowGlow, uLipSubsurface, smoothstep(0.35, 0.92, lipV)) * (0.28 + 0.62 * lightWindow + 0.45 * forwardScatter);
+      // Internal caustic ripple highlights dancing across the arched glass ceiling!
+      float ceilingCaustic = pow(smoothstep(0.55, 0.92, cord2), 2.0) * 0.35;
+      bodyColor = deepRoof + jadeGlow * thinCurve + uLipSubsurface * ceilingCaustic;
+    } else {
+      vec3 sssTint = mix(uShallowGlow, uLipSubsurface, clamp(thinCurve * 0.75, 0.0, 1.0));
+      float sssIntensity = thinCurve * (0.24 * skyThrough + 0.68 * forwardScatter);
+      bodyColor = refractedCol + sssTint * sssIntensity;
+    }
+
+    // Subtle dramatic barrel interior occlusion deep inside the lower pocket crease
+    float creaseAO = 1.0 - (1.0 - smoothstep(-0.2, 2.2, wp.y)) * faceSlope * 0.28;
+    bodyColor *= creaseAO;
+
+    // =========================================================================
+    // 3. CRISP MIRROR SKY REFLECTION + GGX SUN SPARKLES
+    // =========================================================================
     vec3 R = reflect(-V, N);
-    float skyElev = smoothstep(-0.06, 0.52, R.y);
-    vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, skyElev);
-    skyRefl += uSunColor * pow(max(dot(R, L), 0.0), 14.0) * 0.36;
+    if (R.y < 0.02 && isBarrelUnderside < 0.5) {
+      R = normalize(vec3(R.x, max(R.y, 0.025), R.z));
+    }
+    vec3 skyRefl = evalReflectionSky(R);
+    // Inside barrel ceiling: crisp dark-sapphire-to-turquoise internal reflection of wave bowl & sunlit exit!
+    float exitGlint = smoothstep(0.3, 0.95, dot(normalize(R), normalize(vec3(0.88, -0.15, -0.45))));
+    vec3 barrelBounceRefl = mix(uDeepColor * 0.72, mix(uMidColor * 1.15, uSkyHorizon * 0.9, exitGlint), smoothstep(-0.5, 0.45, R.y));
+    vec3 envRefl = mix(skyRefl, barrelBounceRefl, isBarrelUnderside * 0.85);
 
-    vec3 H = normalize(L + V);
-    float specWide = pow(max(dot(N, H), 0.0), 85.0) * 0.52;
-    float specPin = pow(max(dot(N, H), 0.0), 580.0) * 3.2;
-    vec3 specular = uSunColor * (specWide + specPin) * (1.0 - foamAmt * 0.88);
+    float reflWeight = fresnel * (isBarrelUnderside > 0.5 ? 0.58 : 0.90);
+    vec3 color = mix(bodyColor, envRefl, reflWeight);
 
-    vec3 color = mix(waterBody + sss + waterBody * NdotL * 0.26, skyRefl, fresnel * (isBackFace ? 0.28 : 0.84));
-    color += specular;
+    float specGGX = ggxSpecular(N, V, L, roughness) * NdotL;
+    float specPin = ggxSpecular(N, V, L, max(0.015, roughness * 0.42)) * NdotL;
+    vec3 specular = uSunColor * (specGGX * 0.42 + specPin * 0.26) * (1.0 - foamAmt * 0.92) * (1.0 - isBarrelUnderside * 0.72);
+    color += min(specular, vec3(3.8));
 
-    // Multi-octave lacy seafoam & tumbling whitewater
-    vec2 foamUv = vec2(wp.x + uReefDist, wp.z + uTime * 4.0);
-    float f1 = fbm(foamUv * 0.44 + vec2(0.0, uTime * 0.65));
-    float f2 = fbm(foamUv * 1.7 - vec2(uTime * 0.45, uTime * 1.35));
-    float laceWeb = smoothstep(0.40, 0.72, f1 * 0.65 + f2 * 0.35 + foamAmt * 0.74 - 0.28);
-    float solidWhite = smoothstep(0.26, 0.68, foamAmt + (f1 - 0.45) * 0.36);
-    float foamMask = clamp(max(solidWhite, laceWeb * smoothstep(0.05, 0.32, foamAmt)), 0.0, 1.0);
+    // =========================================================================
+    // 4. BRANCH-GATED CELLULAR LACY SEAFOAM & AERATED WHITEWATER
+    // =========================================================================
+    if (foamAmt > 0.02) {
+      vec2 foamUv = vec2(wp.x + uReefDist, wp.z + uTime * 3.2);
+      float laceWeb = sampleFoamLace(foamUv);
+      float macroFoam = vnoise(foamUv * 0.38 + vec2(-uTime * 0.2, uTime * 0.55));
+      float laceMask = smoothstep(0.32, 0.76, laceWeb * 0.72 + foamAmt * 0.78 - 0.16) * smoothstep(0.05, 0.30, foamAmt);
+      float solidBoil = smoothstep(0.38, 0.78, foamAmt + (macroFoam - 0.46) * 0.34);
+      float foamMask = clamp(max(solidBoil, laceMask * 0.90), 0.0, 1.0);
 
-    vec3 foamShadow = mix(uMidColor * 1.32, uSkyHorizon * 0.82, 0.55);
-    vec3 foamLit = mix(foamShadow, uFoamColor * (0.88 + 0.2 * NdotL), 0.48 + 0.52 * NdotL);
-    color = mix(color, foamLit, foamMask);
+      vec3 foamShadow = mix(uMidColor * 1.05, uSkyHorizon * 0.72, 0.48);
+      vec3 foamSun = uFoamColor * (0.86 + 0.22 * NdotL) + uSunColor * 0.08 * NdotL;
+      vec3 foamLit = mix(foamShadow, foamSun, clamp(0.38 + 0.62 * NdotL + (1.0 - isBarrelUnderside) * 0.10, 0.0, 1.0));
+      color = mix(color, foamLit, foamMask);
+    }
 
-    float dist = length(cameraPosition - wp);
-    float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.55));
-    color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
+    // =========================================================================
+    // 5. AERIAL PERSPECTIVE ATMOSPHERIC HAZE
+    // =========================================================================
+    float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.48));
+    float sunView = pow(max(dot(-V, L), 0.0), 4.0);
+    vec3 fogCol = mix(uFogColor, uSunColor * 0.95, sunView * 0.28);
+    color = mix(color, fogCol, clamp(fogFactor, 0.0, 0.92));
 
     return color;
   }
@@ -169,7 +378,7 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
   varying float vThinness;
   ${SHARED_OCEAN_FRAGMENT}
   void main() {
-    vec3 col = shadeOcean(vWorldPos, vNormal, vFoam, vThinness, !gl_FrontFacing);
+    vec3 col = shadeOcean(vWorldPos, vNormal, vFoam, vThinness, 0.0, 0.0);
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -178,16 +387,22 @@ const LIP_VERTEX_SHADER = /* glsl */ `
   attribute float aFoam;
   attribute float aThinness;
   attribute float aAlpha;
+  attribute float aUnder;
+  attribute float aLipV;
   varying vec3 vWorldPos;
   varying vec3 vNormal;
   varying float vFoam;
   varying float vThinness;
   varying float vAlpha;
+  varying float vUnder;
+  varying float vLipV;
 
   void main() {
     vFoam = aFoam;
     vThinness = aThinness;
     vAlpha = aAlpha;
+    vUnder = aUnder;
+    vLipV = aLipV;
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
     vNormal = normalize(mat3(modelMatrix) * normal);
@@ -201,14 +416,18 @@ const LIP_FRAGMENT_SHADER = /* glsl */ `
   varying float vFoam;
   varying float vThinness;
   varying float vAlpha;
+  varying float vUnder;
+  varying float vLipV;
   ${SHARED_OCEAN_FRAGMENT}
   void main() {
-    if (vAlpha <= 0.01) discard;
-    vec3 col = shadeOcean(vWorldPos, vNormal, vFoam, vThinness, !gl_FrontFacing);
-    // Feathered airy lace dissolution right at the leading pitching edge!
-    vec2 uv = vec2(vWorldPos.x + uReefDist, vWorldPos.z + uTime * 5.0);
-    float edgeNoise = fbm(uv * 1.15);
-    float alpha = clamp(vAlpha * smoothstep(0.05, 0.45, vAlpha + edgeNoise * 0.45), 0.0, 1.0);
+    if (vAlpha <= 0.015) discard;
+    vec3 n = gl_FrontFacing ? vNormal : -vNormal;
+    float under = max(vUnder, gl_FrontFacing ? 0.0 : 1.0) * smoothstep(0.0, 0.18, vLipV);
+    vec3 col = shadeOcean(vWorldPos, n, vFoam, vThinness, under, vLipV);
+
+    // Smooth liquid feather at leading edge — zero jagged triangle cutouts!
+    float edgeSoft = 1.0 - smoothstep(0.90, 1.0, vLipV) * 0.25;
+    float alpha = clamp(vAlpha * edgeSoft, 0.0, 1.0);
     gl_FragColor = vec4(col, alpha);
   }
 `;
@@ -225,12 +444,17 @@ const SKIRT_VERTEX_SHADER = /* glsl */ `
       max(0.0, abs(wp.z) - 41.0),
       max(0.0, max(-57.0 - wp.x, wp.x - 95.0))
     );
-    float seamFade = smoothstep(0.0, 18.0, distFromWave);
+    float seamFade = smoothstep(0.0, 22.0, distFromWave);
     float sx = wp.x + uReefDist;
-    float wave = (sin(wp.z * 0.12 + uTime * 1.3 + sx * 0.02) * 0.14 +
-                  cos(sx * 0.08 - wp.z * 0.06 + uTime * 0.9) * 0.08) * seamFade;
-    wp.y += wave;
-    vNormal = vec3(0.0, 1.0, 0.0);
+
+    float p1 = wp.z * 0.095 + uTime * 1.25 + sx * 0.018;
+    float p2 = sx * 0.065 - wp.z * 0.055 + uTime * 0.92;
+    float h = (sin(p1) * 0.22 + cos(p2) * 0.13) * seamFade;
+    float dhdx = (cos(p1) * 0.22 * 0.018 - sin(p2) * 0.13 * 0.065) * seamFade;
+    float dhdz = (cos(p1) * 0.22 * 0.095 + sin(p2) * 0.13 * 0.055) * seamFade;
+
+    wp.y += h;
+    vNormal = normalize(vec3(-dhdx, 1.0, -dhdz));
     vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
@@ -244,7 +468,7 @@ const SKIRT_FRAGMENT_SHADER = /* glsl */ `
     if (vWorldPos.x > -57.7 && vWorldPos.x < 95.7 && vWorldPos.z > -41.7 && vWorldPos.z < 41.7) {
       discard;
     }
-    vec3 col = shadeOcean(vWorldPos, vNormal, 0.0, 0.0, false);
+    vec3 col = shadeOcean(vWorldPos, vNormal, 0.0, 0.0, 0.0, 0.0);
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -261,14 +485,23 @@ export class OceanSystem {
   private readonly uTable: Float32Array;
   private readonly xTable: Float32Array;
 
+  private readonly lipProfileSteps: number;
   private readonly lipPosAttr: THREE.BufferAttribute;
   private readonly lipFoamAttr: THREE.BufferAttribute;
   private readonly lipThinAttr: THREE.BufferAttribute;
   private readonly lipAlphaAttr: THREE.BufferAttribute;
+  private readonly lipUnderAttr: THREE.BufferAttribute;
+  private readonly lipVAttr: THREE.BufferAttribute;
   private readonly lipXTable: Float32Array;
 
+  private readonly centerY = new Float32Array(LIP_SEGMENTS_V + 1);
+  private readonly centerZ = new Float32Array(LIP_SEGMENTS_V + 1);
+  private readonly centerThick = new Float32Array(LIP_SEGMENTS_V + 1);
+  private readonly centerFoam = new Float32Array(LIP_SEGMENTS_V + 1);
+  private readonly centerThin = new Float32Array(LIP_SEGMENTS_V + 1);
+  private readonly centerVis = new Float32Array(LIP_SEGMENTS_V + 1);
+
   constructor(spot: SpotConfig) {
-    // 1. Main concave wave surface mesh (FIXED CCW WINDING so normals point strictly +Y / outward!)
     const vertsX = WAVE_SEGMENTS_X + 1;
     const vertsU = WAVE_SEGMENTS_U + 1;
     const totalVerts = vertsX * vertsU;
@@ -291,7 +524,6 @@ export class OceanSystem {
         const b = a + 1;
         const c = (j + 1) * vertsX + i;
         const d = c + 1;
-        // (c - a) = +Z, (b - a) = +X -> (+Z) x (+X) = +Y (UPWARD outward normal!)
         indices[ptr++] = a;
         indices[ptr++] = c;
         indices[ptr++] = d;
@@ -323,7 +555,8 @@ export class OceanSystem {
       uSkyHorizon: { value: new THREE.Color(spot.palette.skyHorizon) },
       uSkyZenith: { value: new THREE.Color(spot.palette.skyZenith) },
       uFogColor: { value: new THREE.Color(spot.palette.fogColor) },
-      uFogDensity: { value: 0.002 },
+      uFogDensity: { value: 0.00175 },
+      uReefClarity: { value: spot.id === 'teahupoo' ? 0.95 : spot.id === 'uluwatu' ? 0.72 : 0.42 },
     };
 
     this.waveMaterial = new THREE.ShaderMaterial({
@@ -337,24 +570,25 @@ export class OceanSystem {
     waveMesh.frustumCulled = false;
     this.group.add(waveMesh);
 
-    // 2. Dedicated Overhanging Curling Lip / Hollow Barrel Roof Arch Mesh!
+    const noseArcSegs = 2;
+    this.lipProfileSteps = LIP_SEGMENTS_V * 2 + noseArcSegs + 1;
     const lX = LIP_SEGMENTS_X + 1;
-    const lV = LIP_SEGMENTS_V + 1;
-    const lipVerts = lX * lV;
+    const lP = this.lipProfileSteps + 1;
+    const lipVerts = lX * lP;
+
     this.lipXTable = new Float32Array(lX);
     for (let i = 0; i < lX; i++) {
-      this.lipXTable[i] = -36 + (i / LIP_SEGMENTS_X) * 98;
+      this.lipXTable[i] = -36 + (i / LIP_SEGMENTS_X) * 102;
     }
 
-    const lipIndices = new Uint32Array(LIP_SEGMENTS_X * LIP_SEGMENTS_V * 6);
+    const lipIndices = new Uint32Array(LIP_SEGMENTS_X * this.lipProfileSteps * 6);
     let lPtr = 0;
-    for (let j = 0; j < LIP_SEGMENTS_V; j++) {
+    for (let j = 0; j < this.lipProfileSteps; j++) {
       for (let i = 0; i < LIP_SEGMENTS_X; i++) {
         const a = j * lX + i;
         const b = a + 1;
         const c = (j + 1) * lX + i;
         const d = c + 1;
-        // Outward top normal points +Y / -Z; underside renders translucent jade via DoubleSide!
         lipIndices[lPtr++] = a;
         lipIndices[lPtr++] = b;
         lipIndices[lPtr++] = d;
@@ -369,10 +603,14 @@ export class OceanSystem {
     this.lipFoamAttr = new THREE.BufferAttribute(new Float32Array(lipVerts), 1);
     this.lipThinAttr = new THREE.BufferAttribute(new Float32Array(lipVerts), 1);
     this.lipAlphaAttr = new THREE.BufferAttribute(new Float32Array(lipVerts), 1);
+    this.lipUnderAttr = new THREE.BufferAttribute(new Float32Array(lipVerts), 1);
+    this.lipVAttr = new THREE.BufferAttribute(new Float32Array(lipVerts), 1);
     this.lipGeometry.setAttribute('position', this.lipPosAttr);
     this.lipGeometry.setAttribute('aFoam', this.lipFoamAttr);
     this.lipGeometry.setAttribute('aThinness', this.lipThinAttr);
     this.lipGeometry.setAttribute('aAlpha', this.lipAlphaAttr);
+    this.lipGeometry.setAttribute('aUnder', this.lipUnderAttr);
+    this.lipGeometry.setAttribute('aLipV', this.lipVAttr);
     this.lipGeometry.setIndex(new THREE.BufferAttribute(lipIndices, 1));
 
     const lipMaterial = new THREE.ShaderMaterial({
@@ -381,13 +619,13 @@ export class OceanSystem {
       uniforms: commonUniforms,
       side: THREE.DoubleSide,
       transparent: true,
+      depthWrite: true,
     });
     const lipMesh = new THREE.Mesh(this.lipGeometry, lipMaterial);
     lipMesh.frustumCulled = false;
     this.group.add(lipMesh);
 
-    // 3. Endless surrounding ocean skirt (100% identical shading & normals = ZERO seam!)
-    const skirtGeo = new THREE.PlaneGeometry(1300, 1300, 96, 96);
+    const skirtGeo = new THREE.PlaneGeometry(1400, 1400, 64, 64);
     skirtGeo.rotateX(-Math.PI / 2);
     const skirtMaterial = new THREE.ShaderMaterial({
       vertexShader: SKIRT_VERTEX_SHADER,
@@ -422,10 +660,10 @@ export class OceanSystem {
     u.uSkyHorizon.value.set(spot.palette.skyHorizon);
     u.uSkyZenith.value.set(spot.palette.skyZenith);
     u.uFogColor.value.set(spot.palette.fogColor);
+    u.uReefClarity.value = spot.id === 'teahupoo' ? 0.95 : spot.id === 'uluwatu' ? 0.72 : 0.42;
   }
 
   public update(waveField: WaveField, time: number): void {
-    // Update main concave wave mesh
     const vertsX = WAVE_SEGMENTS_X + 1;
     const vertsU = WAVE_SEGMENTS_U + 1;
     const pos = this.posAttr.array as Float32Array;
@@ -451,28 +689,125 @@ export class OceanSystem {
     this.thinAttr.needsUpdate = true;
     this.waveGeometry.computeVertexNormals();
 
-    // Update overhanging barrel lip arch mesh
     const lX = LIP_SEGMENTS_X + 1;
-    const lV = LIP_SEGMENTS_V + 1;
     const lPos = this.lipPosAttr.array as Float32Array;
     const lFoam = this.lipFoamAttr.array as Float32Array;
     const lThin = this.lipThinAttr.array as Float32Array;
     const lAlpha = this.lipAlphaAttr.array as Float32Array;
+    const lUnder = this.lipUnderAttr.array as Float32Array;
+    const lVAttr = this.lipVAttr.array as Float32Array;
 
-    for (let j = 0; j < lV; j++) {
-      const vVal = j / LIP_SEGMENTS_V;
-      // Gently feather the very tip of the falling lip curtain into spray!
-      const tipFeather = 1 - Math.max(0, (vVal - 0.86) / 0.14) * 0.72;
-      for (let i = 0; i < lX; i++) {
-        const xVal = this.lipXTable[i];
-        const lip = waveField.evaluateLipArch(xVal, vVal, time);
-        const idx = j * lX + i;
-        lPos[idx * 3] = lip.x;
-        lPos[idx * 3 + 1] = lip.y;
-        lPos[idx * 3 + 2] = lip.z;
-        lFoam[idx] = lip.foam;
-        lThin[idx] = lip.thinness;
-        lAlpha[idx] = lip.visible * tipFeather;
+    const writeLipVert = (
+      profileRow: number,
+      i: number,
+      x: number,
+      y: number,
+      z: number,
+      f: number,
+      th: number,
+      al: number,
+      under: number,
+      vParam: number
+    ) => {
+      const idx = profileRow * lX + i;
+      lPos[idx * 3] = x;
+      lPos[idx * 3 + 1] = y;
+      lPos[idx * 3 + 2] = z;
+      lFoam[idx] = f;
+      lThin[idx] = th;
+      lAlpha[idx] = al;
+      lUnder[idx] = under;
+      lVAttr[idx] = vParam;
+    };
+
+    for (let i = 0; i < lX; i++) {
+      const xVal = this.lipXTable[i];
+
+      for (let k = 0; k <= LIP_SEGMENTS_V; k++) {
+        const vVal = k / LIP_SEGMENTS_V;
+        const s = waveField.evaluateLipArch(xVal, vVal, time);
+        this.centerY[k] = s.y;
+        this.centerZ[k] = s.z;
+        this.centerThick[k] = s.thickness;
+        this.centerFoam[k] = s.foam;
+        this.centerThin[k] = s.thinness;
+        this.centerVis[k] = s.visible;
+      }
+
+      for (let k = 0; k <= LIP_SEGMENTS_V; k++) {
+        const prev = Math.max(0, k - 1);
+        const next = Math.min(LIP_SEGMENTS_V, k + 1);
+        const ty = this.centerY[next] - this.centerY[prev];
+        const tz = this.centerZ[next] - this.centerZ[prev];
+        const len = Math.hypot(ty, tz) || 1;
+        const ny = -tz / len;
+        const nz = ty / len;
+
+        const vVal = k / LIP_SEGMENTS_V;
+        const halfT = this.centerThick[k] * 0.5;
+        const weld = Math.min(1, vVal * 4.5);
+        const off = halfT * weld;
+
+        const vis = this.centerVis[k];
+        const tipFeather = 1 - Math.max(0, (vVal - 0.9) / 0.1) * 0.35;
+
+        writeLipVert(
+          k,
+          i,
+          xVal,
+          this.centerY[k] + ny * off,
+          this.centerZ[k] + nz * off,
+          this.centerFoam[k],
+          this.centerThin[k] * 0.9,
+          vis * tipFeather,
+          0.0,
+          vVal
+        );
+
+        const innerRow = this.lipProfileSteps - k;
+        writeLipVert(
+          innerRow,
+          i,
+          xVal,
+          this.centerY[k] - ny * off,
+          this.centerZ[k] - nz * off,
+          this.centerFoam[k] * 0.72,
+          Math.min(1, this.centerThin[k] * 1.15),
+          vis * tipFeather,
+          1.0,
+          vVal
+        );
+      }
+
+      const tipIdx = LIP_SEGMENTS_V;
+      const ty = this.centerY[tipIdx] - this.centerY[tipIdx - 1];
+      const tz = this.centerZ[tipIdx] - this.centerZ[tipIdx - 1];
+      const len = Math.hypot(ty, tz) || 1;
+      const dirY = ty / len;
+      const dirZ = tz / len;
+      const ny = -dirZ;
+      const nz = dirY;
+      const halfT = this.centerThick[tipIdx] * 0.5;
+      const vis = this.centerVis[tipIdx];
+
+      for (let arc = 1; arc <= 2; arc++) {
+        const theta = (arc / 3) * Math.PI;
+        const cosA = Math.cos(theta);
+        const sinA = Math.sin(theta);
+        const py = this.centerY[tipIdx] + (ny * cosA + dirY * sinA * 1.15) * halfT;
+        const pz = this.centerZ[tipIdx] + (nz * cosA + dirZ * sinA * 1.15) * halfT;
+        writeLipVert(
+          LIP_SEGMENTS_V + arc,
+          i,
+          xVal,
+          py,
+          pz,
+          Math.min(1, this.centerFoam[tipIdx] + 0.12),
+          1.0,
+          vis * 0.78,
+          arc >= 2 ? 0.65 : 0.25,
+          1.0
+        );
       }
     }
 
@@ -480,6 +815,8 @@ export class OceanSystem {
     this.lipFoamAttr.needsUpdate = true;
     this.lipThinAttr.needsUpdate = true;
     this.lipAlphaAttr.needsUpdate = true;
+    this.lipUnderAttr.needsUpdate = true;
+    this.lipVAttr.needsUpdate = true;
     this.lipGeometry.computeVertexNormals();
 
     this.waveMaterial.uniforms.uTime.value = time;

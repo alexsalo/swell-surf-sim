@@ -48,10 +48,10 @@ function parseInitialParams(): {
   const rawCam = params.get('cam') as CameraModeId | null;
 
   return {
-    spot: rawSpot && rawSpot in SPOTS ? rawSpot : 'uluwatu',
-    size: rawSize && ['fun', 'overhead', 'heavy'].includes(rawSize) ? rawSize : 'overhead',
-    mode: rawMode && ['freesurf', 'heat', 'barrel'].includes(rawMode) ? rawMode : 'freesurf',
-    cam: rawCam && ['chase', 'pov', 'water', 'drone'].includes(rawCam) ? rawCam : 'chase',
+    spot: rawSpot && rawSpot in SPOTS ? rawSpot : 'teahupoo',
+    size: rawSize && ['fun', 'overhead', 'heavy'].includes(rawSize) ? rawSize : 'heavy',
+    mode: rawMode && ['freesurf', 'heat', 'barrel'].includes(rawMode) ? rawMode : 'barrel',
+    cam: rawCam && ['chase', 'pov', 'water', 'drone'].includes(rawCam) ? rawCam : 'pov',
     autostart: params.get('autostart') === '1',
   };
 }
@@ -100,18 +100,6 @@ export const App: React.FC = () => {
     <div className="relative h-full w-full overflow-hidden bg-[#09151c]">
       {/* Fullscreen Three.js WebGL2 Canvas */}
       <div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
-
-      {/* Subtle Barrel Vision Vignette when tucked inside the hollow tube */}
-      {hud?.started && hud.barrelIntensity > 0.04 && (
-        <div
-          className="pointer-events-none fixed inset-0 z-10 transition-opacity duration-150"
-          style={{
-            opacity: Math.min(0.85, hud.barrelIntensity * 0.85),
-            background:
-              'radial-gradient(ellipse at 50% 50%, rgba(16, 185, 165, 0) 44%, rgba(6, 78, 86, 0.42) 78%, rgba(4, 34, 46, 0.78) 100%)',
-          }}
-        />
-      )}
 
       {/* =====================================================================
           TITLE / SETUP OVERLAY (over live animated 3D ocean!)

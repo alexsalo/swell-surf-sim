@@ -76,16 +76,16 @@ export class SurferPhysics {
 
   public resetWave(waveField: WaveField, time: number): void {
     this.phase = 'dropin';
-    this.x = 12.0;
-    this.u = 0.48;
-    this.heading = -0.28; // Dropping cleanly down the open concave face!
-    this.speed = waveField.getPeelSpeed() * 0.94;
-    this.railLean = -0.25;
+    this.x = 5.5;
+    this.u = 0.46;
+    this.heading = -0.10; // Locking smoothly onto the hollow barrel line!
+    this.speed = waveField.getPeelSpeed() * 0.98;
+    this.railLean = -0.12;
     this.turnRate = 0;
-    this.crouch = 0.35;
+    this.crouch = 0.55;
     this.pumpMomentum = 0.2;
     this.pumpCooldown = 0;
-    this.dropInTimer = 1.05;
+    this.dropInTimer = 0.85;
     this.wipeoutTimer = 0;
     this.airTime = 0;
     this.airSpinAccum = 0;
@@ -147,13 +147,12 @@ export class SurferPhysics {
       return;
     }
 
-    // Drop-in transition (smooth 1s automated pop-up into full control)
+    // Drop-in transition (smooth pop-up directly into the high-line barrel pocket)
     let steer = input.steer;
     let trim = input.trim;
     if (this.phase === 'dropin') {
       this.dropInTimer -= dt;
-      // Allow player to steer immediately during drop-in, gently assisting the bottom sweep
-      steer = steer * 0.85 + (this.dropInTimer > 0.45 ? -0.22 : 0.25);
+      steer = steer * 0.85 + (this.dropInTimer > 0.4 ? -0.08 : 0.16);
       if (this.dropInTimer <= 0) {
         this.phase = 'riding';
       }

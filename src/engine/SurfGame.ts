@@ -13,12 +13,13 @@ import { CameraRig } from './cameraRig';
 import { SurfEnvironment } from './environment';
 import { OceanSystem } from './oceanSystem';
 import { SprayParticles } from './particles';
+import { SurfPostProcessing } from './postProcessing';
 import { ScoringSystem } from './scoring';
 import { SurferModel } from './surferModel';
 import { SurferPhysics } from './surferPhysics';
 import { WaveField } from './waveMath';
 
-const CAMERA_ORDER: CameraModeId[] = ['chase', 'pov', 'water', 'drone'];
+const CAMERA_ORDER: CameraModeId[] = ['pov', 'chase', 'water', 'drone'];
 
 export class SurfGame {
   private readonly container: HTMLElement;
@@ -31,6 +32,7 @@ export class SurfGame {
   private readonly surferModel: SurferModel;
   private readonly physics: SurferPhysics;
   private readonly particles: SprayParticles;
+  private readonly postFx: SurfPostProcessing;
   private readonly audio: SurfAudio;
   private readonly scoring: ScoringSystem;
 
@@ -75,16 +77,18 @@ export class SurfGame {
     this.gameMode = initial.mode;
     this.onHudUpdate = onHudUpdate;
 
-    // Renderer with ACES Filmic tone mapping for rich sunlight & emerald subsurface water
+    const initW = container.clientWidth || window.innerWidth;
+    const initH = Math.max(1, container.clientHeight || window.innerHeight);
+
+    // Linear HDR WebGL2 renderer (ACES tone mapping & sRGB handled cleanly in SurfPostProcessing!)
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = SPOTS[this.spotId].palette.exposure;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setSize(initW, initH);
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -92,9 +96,7 @@ export class SurfGame {
     const spot = SPOTS[this.spotId];
     const sizeCfg = WAVE_SIZES[this.waveSize];
 
-    this.cameraRig = new CameraRig(
-      (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight)
-    );
+    this.cameraRig = new CameraRig(initW / initH);
     this.cameraRig.mode = initial.cam;
 
     this.waveField = new WaveField(spot, sizeCfg);
@@ -102,7 +104,7 @@ export class SurfGame {
     this.environment = new SurfEnvironment(spot);
     this.surferModel = new SurferModel();
     this.physics = new SurferPhysics();
-    this.particles = new SprayParticles();
+    this.particles = new SprayParticles(spot);
     this.audio = new SurfAudio();
     this.scoring = new ScoringSystem();
 
@@ -111,6 +113,13 @@ export class SurfGame {
     this.scene.add(this.surferModel.root);
     this.scene.add(this.surferModel.wakeMesh);
     this.scene.add(this.particles.mesh);
+
+    // Bake initial real-time HDR PMREM environment cubemap from procedural sky dome
+    this.environment.buildEnvironmentMap(this.renderer, this.scene);
+
+    // Full HDR post-processing composer (UnrealBloom + GoPro lens droplets + ACES color grade)
+    this.postFx = new SurfPostProcessing(this.renderer, this.scene, this.cameraRig.camera, initW, initH);
+    this.postFx.setExposure(spot.palette.exposure, spot.palette.sunColor);
 
     this.physics.resetWave(this.waveField, 0);
     this.surferModel.root.visible = false;
@@ -152,7 +161,7 @@ export class SurfGame {
     this.paused = false;
     this.surferModel.root.visible = true;
     this.surferModel.wakeMesh.visible = true;
-    this.surferModel.riderGroup.visible = this.cameraRig.mode !== 'pov';
+    this.surferModel.setPovMode(this.cameraRig.mode === 'pov');
 
     this.physics.resetWave(this.waveField, this.simTime);
     this.surferModel.root.position.copy(this.physics.worldPos);
@@ -193,8 +202,8 @@ export class SurfGame {
 
   public setCameraMode(mode: CameraModeId): void {
     this.cameraRig.mode = mode;
-    // Hide rider head/body in POV mode while keeping surfboard nose visible!
-    this.surferModel.riderGroup.visible = mode !== 'pov';
+    // Hide rider body & show peripheral barrel-trailing hand in POV mode!
+    this.surferModel.setPovMode(mode === 'pov');
     this.syncUrlParams();
     this.emitHud();
   }
@@ -241,7 +250,7 @@ export class SurfGame {
     this.surferModel.root.position.copy(this.physics.worldPos);
     this.surferModel.root.quaternion.copy(this.physics.worldQuat);
     this.surferModel.resetWake(this.physics.worldPos);
-    this.surferModel.riderGroup.visible = this.cameraRig.mode !== 'pov';
+    this.surferModel.setPovMode(this.cameraRig.mode === 'pov');
     this.cameraRig.snapTo(this.physics, this.surferModel, this.waveField, this.simTime);
     this.emitHud();
   }
@@ -264,7 +273,9 @@ export class SurfGame {
     this.waveField.configure(spot, sizeCfg);
     this.ocean.applySpot(spot);
     this.environment.applySpot(spot);
-    this.renderer.toneMappingExposure = spot.palette.exposure;
+    this.environment.buildEnvironmentMap(this.renderer, this.scene);
+    this.particles.applySpot(spot);
+    this.postFx.setExposure(spot.palette.exposure, spot.palette.sunColor);
   }
 
   private syncUrlParams(): void {
@@ -331,17 +342,20 @@ export class SurfGame {
             },
             onCarveSpray: (origin, normal, lean, intensity) => {
               this.particles.emitCarveSpray(origin, normal, lean, intensity);
+              if (intensity > 0.65) this.postFx.addLensSplash(0.08 * intensity);
             },
             onBarrelSpit: (x, y, z) => {
               this.particles.emitBarrelSpit(x, y, z);
               this.audio.playBarrelSpit();
               this.cameraRig.addShake(0.45);
+              this.postFx.addLensSplash(0.68);
             },
             onSplash: (origin, count) => {
               this.particles.emitSplashBurst(origin, count);
               if ((count ?? 0) >= 30) {
                 this.audio.playWipeoutSplash();
                 this.cameraRig.addShake(0.65);
+                this.postFx.addLensSplash(0.9);
               }
             },
             onWaveEnded: (reason) => {
@@ -362,7 +376,7 @@ export class SurfGame {
         this.surferModel.root.quaternion.copy(this.physics.worldQuat);
         this.surferModel.updatePose(this.physics.getAnimState(input), dt);
 
-        this.tailWorldVec.set(-0.82, 0.02, 0).applyQuaternion(this.physics.worldQuat).add(this.physics.worldPos);
+        this.tailWorldVec.set(-0.86, 0.02, 0).applyQuaternion(this.physics.worldQuat).add(this.physics.worldPos);
         this.normalVec.set(
           this.physics.surfaceSample.nx,
           this.physics.surfaceSample.ny,
@@ -373,7 +387,8 @@ export class SurfGame {
           this.normalVec,
           this.waveField.getPeelSpeed() * dt,
           this.physics.phase === 'riding' || this.physics.phase === 'dropin',
-          Math.abs(this.physics.railLean)
+          Math.abs(this.physics.railLean),
+          this.simTime
         );
 
         // Update camera & audio
@@ -405,7 +420,15 @@ export class SurfGame {
       }
     }
 
-    this.renderer.render(this.scene, this.cameraRig.camera);
+    const speedNorm = this.started ? Math.min(1, Math.max(0, (this.physics.speed - 7) / 14)) : 0;
+    const isPovOrWater = this.started && (this.cameraRig.mode === 'pov' || this.cameraRig.mode === 'water');
+    this.postFx.render({
+      dt,
+      time: this.simTime,
+      isPovOrWater,
+      barrelIntensity: this.started ? this.physics.barrelIntensity : 0,
+      speedNorm,
+    });
 
     // Push smooth HUD state ~15Hz so React UI stays ultra-lightweight
     this.hudThrottle += dt;
@@ -450,6 +473,7 @@ export class SurfGame {
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.renderer.setSize(w, h);
     this.cameraRig.resize(w / h);
+    this.postFx.resize(w, h);
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
@@ -479,6 +503,8 @@ export class SurfGame {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    this.postFx.dispose();
+    this.environment.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);
