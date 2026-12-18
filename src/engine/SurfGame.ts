@@ -211,8 +211,8 @@ export class SurfGame {
         .add(
           new T.Vector3(
             -0.23,
-            1.08 - 0.23 * Math.abs(b.lean) - this.tuck * 0.35,
-            0.13,
+            1.02 - 0.16 * Math.abs(b.lean) - this.tuck * 0.29,
+            0.18 + b.normal.z * 0.34,
           ),
         );
       target
@@ -220,21 +220,21 @@ export class SurfGame {
         .add(
           new T.Vector3(
             4,
-            0.02 + b.angle * 0.85 + this.tuck * 1.48,
-            -1.8 * b.angle + 0.16 + this.tuck * 0.46,
+            0.02 + b.angle * 0.85 + this.tuck * 1.04,
+            -1.8 * b.angle + 0.16 + this.tuck * 0.21,
           ),
         );
     } else {
-      const desired = T.MathUtils.smoothstep(r.profile(b.x).curl, 0.12, 0.62);
-      this.orbit = this.cut ? desired : damp(this.orbit, desired, 3.1, dt);
+      const desired = T.MathUtils.smoothstep(r.profile(b.x).curl, 0.05, 0.4);
+      this.orbit = this.cut ? desired : damp(this.orbit, desired, 6.2, dt);
       const hollow = this.orbit;
       eye
         .copy(p)
         .add(
           new T.Vector3(
             -4.1 + 9.4 * hollow,
-            1.1 + (1 - hollow) * (1.15 + h * 0.3),
-            0.29 + (5 + h * 0.39) * (1 - hollow),
+            0.91 + (1 - hollow) * (1.15 + h * 0.3),
+            0.14 + (5 + h * 0.39) * (1 - hollow),
           ),
         );
       target
@@ -244,6 +244,20 @@ export class SurfGame {
         );
     }
     c.position.lerp(eye, this.cut || pov ? 1 : 1 - Math.exp(-dt * 8));
+    if (this.started) {
+      c.position.y = Math.max(c.position.y, 0.54);
+      if (pov) this.sea.clearView(c.position, p);
+      else {
+        const range = this.sea.clearView(c.position, p);
+        if (range < 2.8) {
+          // The outside orbit is blocked. Frame the rider from down the line.
+          c.position.copy(p).add(new T.Vector3(4.6, 0.79, 0.22));
+          this.sea.clearView(c.position, p);
+          target.copy(p).add(new T.Vector3(0, 0.54, 0.12));
+          this.orbit = 1;
+        }
+      }
+    }
     c.lookAt(target);
     if (pov) c.rotateZ(-b.lean * 0.16);
     c.fov = pov ? 88 + b.speed * 0.52 + this.tuck * 13 : this.started ? 52 : 48;
@@ -272,7 +286,7 @@ export class SurfGame {
         cameraMode: this.cam,
         waveSize: r.size,
         muted: this.muted,
-        phase: b.crash ? 'wipeout' : 'ride',
+        phase: 'ride',
         speedKnots: b.speed * 1.94384,
         waveHeightFt: profile.h * 3.28,
         sectionHint:
@@ -301,6 +315,7 @@ export class SurfGame {
     this.scene.traverse((o) => {
       if (o instanceof T.Mesh || o instanceof T.Points) {
         o.geometry.dispose();
+        o.material.map?.dispose();
         o.material.dispose();
       }
     });

@@ -34,9 +34,26 @@ export class Reef {
     );
     const broken = 1 - smoothstep(x, -6, 1);
     const curl =
-      (1 - smoothstep(x, 3 + hollow * 3, 9 + hollow * 10)) *
-      (0.08 + 0.92 * hollow);
+      (1 - smoothstep(x, 3 + hollow * 4.9, 9 + hollow * 11)) *
+      (0.08 + 0.92 * hollow * smoothstep(h, 1.65, 2.48));
     return { h, curl, broken, width: h * (1.75 - 0.69 * curl), x };
+  }
+  // Keep a corridor between the trough, the pitching curtain and the lip.
+  // Use the same profile for assisted steering and hard travel limits.
+  limits(x: number) {
+    const p = this.profile(x);
+    const tube = smoothstep(p.curl, 0.36, 0.88);
+    return { low: 0.105 + 0.19 * tube, high: 0.91 - 0.36 * tube, tube };
+  }
+  normal(x: number, u: number, out: Vector3) {
+    const p = this.profile(x);
+    const across = this.point(p, u + 0.012, new Vector3()).sub(
+      this.point(p, u - 0.012, new Vector3()),
+    );
+    const along = this.point(this.profile(x + 0.21), u, new Vector3()).sub(
+      this.point(this.profile(x - 0.21), u, new Vector3()),
+    );
+    return out.crossVectors(along, across).normalize();
   }
   point(p: ReturnType<Reef['profile']>, u: number, out: Vector3) {
     const { x, h, curl, broken, width } = p;
@@ -52,7 +69,7 @@ export class Reef {
         (0.32 * curl * sin(arc) -
           0.55 * t * t * (1 - curl) -
           0.81 * curl * t ** 4);
-      z += h * (0.44 * curl * (1 - cos(arc)) - 0.78 * t * (1 - curl) ** 2);
+      z += h * (0.54 * curl * (1 - cos(arc)) - 0.78 * t * (1 - curl) ** 2);
     }
     const d = x + this.distance;
     const noise =
@@ -62,10 +79,18 @@ export class Reef {
     const foam = broken * smoothstep(u, -0.35, 0.64);
     z += foam * h * (0.65 + 0.105 * noise) + 0.035 * sin(d * 0.62);
     y +=
-      noise * (0.015 + 0.12 * foam + 0.095 * t * t) +
+      noise * (0.015 + 0.12 * foam + 0.066 * t * t) +
       (0.12 * sin(0.56 * z + this.distance * 0.47 + x * 0.16) +
         0.06 * sin(z * 1.44 - d * 0.32)) *
         (1 - smoothstep(u, -1, 0.15));
+    // The thrown lip frays into fingers. Keep noise off the rideable face.
+    if (u > 1.52) {
+      const fall = smoothstep(u, 1.52, 1.9) * curl;
+      const finger =
+        0.5 * sin(d * 4.4) + 0.32 * cos(d * 8.2) + 0.18 * sin(13.7 * d);
+      y -= fall * h * (0.205 + 0.015 * finger);
+      z += fall * (0.012 * finger + 0.012 * noise);
+    }
     return out.set(x, y, z);
   }
 }
@@ -78,7 +103,7 @@ export class Ride {
   air = 0;
   vertical = 0;
   spin = 0;
-  crash = 0;
+  normal = new Vector3(0, 1, 0);
   age = 0;
   tube = 0;
   beat = 96;
@@ -87,10 +112,42 @@ export class Ride {
   action = 'Drop in';
   timer = 1;
   position = new Vector3();
+  contact(r: Reef) {
+    this.x = clamp(this.x, 2.15, 27);
+    const { low, high } = r.limits(this.x);
+    this.u = clamp(this.u, low, high);
+    r.normal(this.x, this.u, this.normal);
+    r.point(r.profile(this.x), this.u, this.position);
+    // Check the rails fore and aft against the concave face. A board held
+    // tangent at the centre alone can bury its nose on a short, steep wave.
+    let lift = 0.058 + 0.028 * Math.abs(this.lean);
+    if (this.air < 0.2) {
+      const forward = new Vector3(1, 0, 0)
+        .projectOnPlane(this.normal)
+        .normalize()
+        .applyAxisAngle(this.normal, this.angle);
+      const sample = new Vector3();
+      for (const offset of [-0.91, -0.57, 0.57, 0.91]) {
+        const p = r.profile(this.x + offset * forward.x);
+        const y = this.position.y + offset * forward.y;
+        const z = this.position.z + offset * forward.z;
+        const a = Math.atan2(
+          1 - z / p.width,
+          1 - y / (p.h * (1 - 0.32 * p.curl)),
+        );
+        r.point(p, clamp((a * 2) / PI, 0, 1), sample);
+        const gap =
+          (sample.y - y) * this.normal.y + (sample.z - z) * this.normal.z;
+        lift = Math.max(lift, gap - 0.175 * offset ** 4 + 0.027);
+      }
+    }
+    this.position.addScaledVector(this.normal, Math.min(lift, 0.235));
+    this.position.y += this.air;
+  }
   reset(reef: Reef) {
     const beat = this.beat;
     Object.assign(this, new Ride(), { beat, speed: reef.peel + 1 });
-    reef.point(reef.profile(this.x), this.u, this.position);
+    this.contact(reef);
   }
   move(name: string) {
     this.action = name;
@@ -107,12 +164,11 @@ export class Ride {
     r.distance += r.peel * dt;
     this.age += dt;
     this.timer -= dt;
-    if (this.crash > 0) {
-      this.crash -= dt;
-      this.position.y = damp(this.position.y, -0.6, 4, dt);
-      if (this.crash <= 0) this.reset(r);
-      return;
-    }
+    const { low, high, tube } = r.limits(this.x);
+    const behind = 1 - smoothstep(this.x, 2.15, 5);
+    const ahead = smoothstep(this.x, 20, 27);
+    if (this.u > high - 0.08 && steer > 0 && tube > 0.2) steer *= 0.24;
+    if (this.u < low + 0.085 && steer < 0) steer *= 0.18;
     const p = r.profile(this.x);
     this.rebound -= dt;
     this.lean = damp(this.lean, this.rebound > 0 ? -1 : steer, 9, dt);
@@ -128,8 +184,10 @@ export class Ride {
       this.u -= dt * 0.42;
       this.angle = damp(this.angle, -0.64, 6, dt);
       if (!this.air) {
-        if (cos(this.spin) < -0.45) this.crash = 1.35;
-        else this.move(Math.abs(this.spin) > 4.7 ? 'Air reverse' : 'Air');
+        if (cos(this.spin) < -0.45) {
+          this.speed *= 0.87;
+          this.move('Recovery');
+        } else this.move(Math.abs(this.spin) > 4.7 ? 'Air reverse' : 'Air');
         this.spin = 0;
       }
     } else {
@@ -158,31 +216,44 @@ export class Ride {
         17,
       );
       this.u += (dt * this.speed * sin(this.angle)) / (p.h * 2.1 + 1);
-      if (this.u > 0.96) {
-        this.u = 0.96;
+      if (this.u > high) {
+        this.u = high;
         if (this.angle > 1.65) {
           this.angle = -0.52;
           this.rebound = 0.32;
           this.move('Cutback');
-        } else if (pump && this.speed > 5.4 && this.angle > 0.32) {
+        } else if (
+          pump &&
+          tube < 0.08 &&
+          this.speed > 5.4 &&
+          this.angle > 0.32
+        ) {
           this.air = 0.01;
           this.vertical = clamp(this.speed * 0.48, 3, 5.3);
           this.move('Launch');
         } else {
           this.angle = -0.25;
           this.rebound = 0.29;
-          this.move('Lip snap');
+          this.move(tube > 0.5 ? 'High line' : 'Lip snap');
         }
       }
-      if (this.u < 0.045) {
-        this.u = 0.045;
-        this.angle = 0.15;
+      if (this.u < low) {
+        this.u = low;
+        this.angle = 0.36;
       }
     }
-    this.x += dt * (this.speed * (this.air ? 1 : cos(this.angle)) - r.peel);
+    const drift = this.speed * (this.air ? 1 : cos(this.angle)) - r.peel;
+    // Release the rail at either end of the ride and ease back into the pocket.
+    this.x +=
+      dt *
+      (drift * (1 - (drift < 0 ? behind : ahead)) + behind * 1.7 - ahead * 2);
+    if (!this.air && behind > 0) {
+      this.angle = damp(this.angle, 0, behind * 11, dt);
+      this.speed = damp(this.speed, r.peel + 1.3, behind * 5, dt);
+    }
+    this.contact(r);
     const profile = r.profile(this.x);
-    r.point(profile, this.u, this.position);
-    this.position.y += this.air + 0.022;
+
     const covered =
       profile.curl > 0.72 &&
       this.u < 0.68 &&
@@ -190,7 +261,7 @@ export class Ride {
       profile.h > 1.85 &&
       !this.air;
     this.tube = covered ? this.tube + dt : 0;
-    if (this.x < -2.2 || this.x > 36) this.crash = 1.45;
+
     this.beat = damp(
       this.beat,
       94 +
