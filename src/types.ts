@@ -14,4 +14,5 @@ export interface HudSnapshot {
   bpm: number;
   downLine: number;
   face: number;
+  lean: number;
 }

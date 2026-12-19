@@ -62,10 +62,10 @@ export const App: React.FC = () => {
 
   const [quality, setQuality] = useState<Quality>(() => {
     try {
-      const q = localStorage.getItem('swell-quality');
+      const q = localStorage.getItem('swell-resolution-choice');
       if (q === 'native' || q === 'ultra' || q === 'balanced') return q;
     } catch {}
-    return matchMedia('(pointer: coarse)').matches ? 'balanced' : 'native';
+    return 'ultra';
   });
   useEffect(() => {
     const g = gameRef.current;
@@ -75,7 +75,7 @@ export const App: React.FC = () => {
       g.resize();
     }
     try {
-      localStorage.setItem('swell-quality', quality);
+      localStorage.setItem('swell-resolution-choice', quality);
     } catch {}
   }, [quality]);
   const { climb, drop, drive, stall } = bindings;
@@ -127,7 +127,7 @@ export const App: React.FC = () => {
       window.prompt('Copy session link', url.href);
     }
   };
-  const controls = `${climb[k]} / ${drop[k]}   Climb / drop     ${drive[k]} / ${stall[k]}   Drive / stall     ${isTouchDevice ? 'Hold Air at the lip' : 'Space   Paddle / pump / air     P   Trick guide'}`;
+  const controls = `${climb[k]} / ${drop[k]}   Lean up / down     ${drive[k]} / ${stall[k]}   Drive / stall     ${isTouchDevice ? 'Hold Air at the lip' : 'Space   Paddle / pump / air     P   Trick guide'}`;
   return (
     <main>
       <div className="absolute inset-0" ref={canvasHostRef} />
@@ -201,7 +201,7 @@ export const App: React.FC = () => {
             <>
               <div
                 className="watch"
-                title="Pocket position · Speed · Simulated heart rate"
+                title="Pocket position · Lean · Speed · Simulated heart rate"
               >
                 <svg width="86" height="86" viewBox="0 0 100 100">
                   <circle
@@ -220,6 +220,24 @@ export const App: React.FC = () => {
                     strokeDasharray="1 6.68"
                     fill="none"
                   />
+                  {hud.phase === 'ride' && (
+                    <g aria-label="Lean">
+                      <path
+                        d="M79 21 A41 41 0 0 1 79 79"
+                        stroke="#ffffff50"
+                        strokeWidth="3"
+                        fill="none"
+                      />
+                      <circle
+                        cx="91"
+                        cy="50"
+                        r="4"
+                        transform={`rotate(${-45 * hud.lean} 50 50)`}
+                        fill="#d6ff63"
+                        stroke="#183743"
+                      />
+                    </g>
+                  )}
                   <path
                     d="M14 43 Q28 25 84 38 M16 65 Q28 47 86 60"
                     fill="none"
@@ -304,19 +322,19 @@ export const App: React.FC = () => {
                         'Bottom turn',
                         drop[0] + ' → ' + climb[0],
                         drop[2] + ' then ' + climb[2],
-                        'Drop low, then climb from the trough.',
+                        'Lean down, then load the opposite rail in the trough.',
                       ],
                       [
                         'Snap',
                         climb[0],
                         climb[2],
-                        'Climb to the lip without drive or pump.',
+                        'Lean hard into the lip without drive or pump.',
                       ],
                       [
                         'Cutback',
                         stall[0] + ' + ' + climb[0],
                         '↖',
-                        'On the shoulder, stall and climb together mid-face.',
+                        'Stall and lean up together mid-face on the shoulder.',
                       ],
                       [
                         'Floater',
@@ -328,13 +346,13 @@ export const App: React.FC = () => {
                         'Air',
                         climb[0] + ' + Space',
                         climb[2] + ' + Air',
-                        'Hold to launch, then release steering to land.',
+                        'Carry speed up the lip for more height. Release to land.',
                       ],
                       [
                         'Air 360',
                         drop[0] + ' or ' + climb[0],
                         drop[2] + ' or ' + climb[2],
-                        'After launch, steer one way for a full turn.',
+                        'Hold one direction in the air. Faster airs give more time.',
                       ],
                     ].map(([name, key, touch, hint]) => (
                       <div key={name}>
@@ -345,9 +363,18 @@ export const App: React.FC = () => {
                     ))}
                   </div>
                   <small>
-                    {drive[k]} Drive · {stall[k]} Stall · {drop[k]} Drop ·{' '}
-                    {climb[k]} Climb
-                    {!isTouchDevice && ' · R New wave · P Resume'}
+                    {drive[k]} Drive · {stall[k]} Stall · {climb[k]} / {drop[k]}{' '}
+                    Lean up / down
+                    {isTouchDevice
+                      ? ' · Push farther for tighter turns'
+                      : ' · R New wave · P Resume'}
+                    {!isTouchDevice && (
+                      <>
+                        <br />
+                        Tap for a small lean, hold to carve harder, or hold
+                        Shift for a gentle turn.
+                      </>
+                    )}
                   </small>
                   {settings}
                   {skipSwitch}

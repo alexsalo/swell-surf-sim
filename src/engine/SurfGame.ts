@@ -16,7 +16,7 @@ export class SurfGame {
   sun = new T.DirectionalLight(0xffffff, 3);
   keys = new Set<string>();
 
-  quality: Quality = 'native';
+  quality: Quality = 'ultra';
   started = false;
   paused = false;
   muted = false;
@@ -284,6 +284,7 @@ export class SurfGame {
         bpm: Math.round(b.beat),
         downLine: b.x,
         face: b.u,
+        lean: b.lean,
       });
     }
     this.frame = requestAnimationFrame(this.loop);

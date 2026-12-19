@@ -109,6 +109,7 @@ export class Ride {
   angle = -1.16;
   speed = 0;
   lean = 0;
+  turnRate = 0;
   spin = 0;
   air = 0;
   boost = 0;
@@ -127,6 +128,9 @@ export class Ride {
   miss = false;
   float = 0;
   flight = 0;
+  airtime = 0;
+  launchSpeed = 0;
+  launchAngle = 0;
   rotation = 0;
   turn = 0;
   cutbackHeld = false;
@@ -214,19 +218,35 @@ export class Ride {
     if (trim > -0.4 || steer < 0.4) this.cutbackHeld = false;
     this.popup = Math.max(0, this.popup - dt);
     r.distance += dt * r.peel;
-    const h = r.profile(this.x).h;
+    const { h, width, curl } = r.profile(this.x);
+    // Inclination and curvature of the rideable elliptical cross-section.
+    const a = this.u * PI * 0.5;
+    const rise = h * (1 - 0.32 * curl);
+    const tangent = Math.hypot(rise * sin(a), width * cos(a));
+    const slope = (rise * sin(a)) / tangent;
+    const curvature = (rise * width) / tangent ** 3;
+
     this.boost = Math.max(0, this.boost - dt);
     this.rebound = Math.max(0, this.rebound - dt);
-    this.lean = damp(this.lean, steer, 9, dt);
+    // Pressure takes time to build. Unweighting and switching rails are faster.
+    const loading =
+      Math.abs(steer) > Math.abs(this.lean) && steer * this.lean >= 0;
+    this.lean = damp(this.lean, steer, loading ? 5.2 : 10, dt);
+    if (this.flight || this.float || this.turn || this.rebound)
+      this.turnRate = 0;
+
     if (this.flight > 0) {
-      const f = Math.min(1, 1 - this.flight + dt);
-      this.flight = 1 - f;
-      this.air = 4 * f * (1 - f) * 1.72;
+      this.flight = Math.max(0, this.flight - dt);
+      const t = this.airtime - this.flight;
+      const f = t / this.airtime;
+      this.air = Math.max(0, t * (this.launchSpeed - 4.905 * t));
+
       this.u = 0.95 - 0.21 * f * f;
-      this.angle = 0.94 - 1.64 * f;
+      this.angle = this.launchAngle * (1 - f) - 0.7 * f;
       this.rotation = clamp(this.rotation + steer * dt * 1.22, -1, 1);
       this.spin = this.rotation * 2 * PI;
       if (!this.flight) {
+        this.air = 0;
         if (Math.abs(this.rotation) > 0.36 && Math.abs(this.rotation) < 0.64)
           this.fall();
         else this.move(Math.abs(this.rotation) >= 0.64 ? 'Air 360' : 'Air');
@@ -242,10 +262,12 @@ export class Ride {
         this.rebound = 0.38;
       }
     } else if (this.turn > 0) {
-      this.turn = Math.max(0, this.turn - dt);
+      // Staying on the rail tightens the arc. A release opens it out.
+      const rate = 0.92 + 0.34 * this.lean;
+      this.turn = Math.max(0, this.turn - dt * rate);
       const t = 1 - this.turn / 1.38;
       this.angle = 2.78 * sin(t * PI);
-      this.u = clamp(this.u + dt * sin(t * PI * 2) * 0.49, 0.12, 0.91);
+      this.u = clamp(this.u + dt * rate * sin(t * PI * 2) * 0.49, 0.12, 0.91);
       if (!this.turn) this.move('Cutback');
     } else {
       if (tap && this.boost === 0 && this.u < 0.66) {
@@ -254,22 +276,34 @@ export class Ride {
       }
       const prev = this.angle;
       if (this.rebound > 0) this.angle = damp(this.angle, -0.94, 8, dt);
-      else if (this.age > 0.33)
-        this.angle = damp(
-          this.angle,
-          steer * 1.43 + (!steer ? (0.41 - this.u) * 0.8 : 0),
-          4.8,
-          dt,
+      else if (this.age > 0.33) {
+        // Bank changes the rate of turn. Pressure in the curved trough
+        // adds grip, while gravity draws the nose down on a steep face.
+        const load = clamp(
+          (curvature * this.speed ** 2 * sin(prev) ** 2) / 9.81,
+          0,
+          1.6,
         );
-      if (prev < 0 && this.angle >= 0 && steer > 0.25 && this.u < 0.42)
-        this.move('Bottom turn');
+        const grip = 0.84 + 0.26 * load + 0.34 * (1 - slope);
+        const bank = this.lean * (0.62 + 0.38 * Math.abs(this.lean));
+        const carve = bank * 3.9 * grip * clamp(12 / this.speed, 0.72, 1.32);
+        const gravity = (9.81 * slope * cos(prev)) / this.speed;
+        const lift = 0.68 * (1 - smoothstep(this.u, 0.1, 0.48));
+        this.turnRate = damp(this.turnRate, carve + lift - gravity, 12, dt);
+        const drag = 0.95 + 1.5 * (1 - Math.abs(this.lean));
+        this.angle = clamp(
+          prev + dt * (this.turnRate - drag * prev),
+          -1.44,
+          1.44,
+        );
+      }
       const target = r.peel + trim * 4.9 - 0.16 * (this.x - 11);
       this.speed = clamp(
         this.speed +
           dt *
             ((target - this.speed) * 1.44 -
-              3.5 * sin(this.angle) -
-              0.46 * this.lean ** 2),
+              5.1 * slope * sin(this.angle) -
+              0.63 * this.lean ** 2),
         4,
         21,
       );
@@ -277,7 +311,14 @@ export class Ride {
       if (this.u >= 0.95) {
         this.u = 0.95;
         if (pump && this.speed > 7.5) {
-          this.flight = 1;
+          // Resolve the speed directed up the ramp into vertical takeoff
+          // and remaining down-line speed. Flight is relative to the moving face.
+          this.launchAngle = this.angle;
+          this.launchSpeed =
+            this.speed * slope * (0.19 + 0.29 * Math.max(0, sin(this.angle)));
+          this.airtime = this.flight = (2 * this.launchSpeed) / 9.81;
+          this.speed = Math.sqrt(this.speed ** 2 - this.launchSpeed ** 2);
+
           this.rotation = 0;
           this.move('Launch');
         } else if (trim > 0.5) {
@@ -299,9 +340,12 @@ export class Ride {
           this.angle = damp(this.angle, 0.24, 7, dt);
         }
       } else this.danger = 0;
+      if (prev < 0 && this.angle >= 0 && steer > 0.25 && this.u < 0.42)
+        this.move('Bottom turn');
       if (
         trim < -0.55 &&
-        steer > 0.55 &&
+        this.lean > 0.55 &&
+        steer > 0.4 &&
         this.u > 0.29 &&
         this.u < 0.72 &&
         this.x > 8 &&

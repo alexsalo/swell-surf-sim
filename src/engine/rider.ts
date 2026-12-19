@@ -191,7 +191,7 @@ export class Rider {
       ),
       blend,
     ));
-    const hip = new V(-0.09 - 0.05 * low, 0.75 - 0.27 * low, -0.13 * lean);
+    const hip = new V(-0.09 - 0.05 * low, 0.75 - 0.27 * low, -0.18 * lean);
     const torso = this.bones[0];
     torso.quaternion.setFromEuler(
       new T.Euler(
@@ -296,7 +296,12 @@ export class Rider {
     if (b.paddling) normal.lerp(up, 0.52).normalize();
     if (b.float)
       normal.lerp(up, Math.sin((b.float / 1.05) * Math.PI) ** 0.5).normalize();
-    if (b.air) normal.lerp(up, clamp(b.air * 1.9, 0, 1)).normalize();
+    if (b.flight) {
+      const phase = 1 - b.flight / b.airtime;
+      normal
+        .lerp(up, T.MathUtils.smoothstep(Math.min(phase, 1 - phase), 0, 0.24))
+        .normalize();
+    }
     const forward = new V(1, 0, 0)
       .projectOnPlane(normal)
       .normalize()
@@ -307,7 +312,7 @@ export class Rider {
     orientation.multiply(
       new T.Quaternion().setFromAxisAngle(
         new V(1, 0, 0),
-        lean * 0.14 + fall * 2,
+        -lean * 0.28 + fall * 2,
       ),
     );
     this.root.quaternion.slerp(orientation, cut ? 1 : 1 - Math.exp(-dt * 19));

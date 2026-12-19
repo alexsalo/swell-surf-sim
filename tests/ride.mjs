@@ -139,3 +139,71 @@ test('a wider Bali wall, hollow Tahiti lip and bigger, faster Maui peak', () => 
   assert.ok(tahiti.profile(5).curl > maui.profile(5).curl);
   assert.ok(maui.height > tahiti.height && maui.peel > tahiti.peel);
 });
+
+function onFace(u, speed, angle = 0, hz = 120) {
+  const sim = run(6.6, hz);
+  const { b, r } = sim;
+  r.shift = 0;
+  Object.assign(b, { approach: 0, age: 2, speed, angle, u });
+  b.place(r);
+  return sim;
+}
+
+test('airs trade speed for height and airtime, with more lift up a steep line', () => {
+  function jump(speed, angle) {
+    const { b, step } = onFace(0.949, speed, angle);
+    step(1, 0, true);
+    assert.ok(b.flight > 0 && b.speed < speed);
+    let peak = 0;
+    while (b.flight > 0) {
+      step();
+      peak = Math.max(peak, b.air);
+    }
+    assert.equal(b.air, 0);
+    assert.equal(b.action, 'Air');
+    assert.ok(Math.abs(peak - b.launchSpeed ** 2 / 19.62) < 0.001);
+    return [peak, b.airtime];
+  }
+  const slow = jump(9, 1.24),
+    fast = jump(15, 1.24),
+    shallow = jump(15, 0.42);
+  assert.ok(fast[0] > slow[0] * 2 && fast[1] > slow[1] * 1.5);
+  assert.ok(shallow[0] < fast[0] && shallow[1] < fast[1]);
+});
+
+test('rail pressure builds gradually, tightens the turn and carries through release', () => {
+  const gentle = onFace(0.45, 11),
+    hard = onFace(0.45, 11);
+  hard.step(1);
+  assert.ok(hard.b.lean > 0 && hard.b.lean < 0.1);
+  gentle.step(0.45);
+  for (let i = 0; i < 36; i++) {
+    gentle.step(0.45);
+    hard.step(1);
+  }
+  assert.ok(hard.b.angle > gentle.b.angle + 0.15);
+  const before = hard.b.angle;
+  hard.step();
+  assert.ok(hard.b.angle > before && hard.b.lean > 0);
+});
+
+test('the same light lean lifts the nose in the trough and loses height up high', () => {
+  const bottom = onFace(0.16, 11),
+    top = onFace(0.8, 11);
+  for (let i = 0; i < 30; i++) {
+    bottom.step(0.25);
+    top.step(0.25);
+  }
+  assert.ok(bottom.b.angle > 0 && top.b.angle < 0);
+});
+
+test('pressure and heading stay consistent across simulation step sizes', () => {
+  const simulate = (hz) => {
+    const { b, step } = onFace(0.4, 12, -0.12, hz);
+    for (let i = 0; i < hz * 0.5; i++) step(0.8);
+    return b;
+  };
+  const a = simulate(120),
+    b = simulate(240);
+  assert.ok(Math.abs(a.angle - b.angle) < 0.02 && Math.abs(a.u - b.u) < 0.01);
+});
