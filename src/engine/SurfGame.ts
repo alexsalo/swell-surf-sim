@@ -1,4 +1,4 @@
-import { axes, resolution, type Quality } from '../config/input';
+import { axes } from '../config/input';
 import * as T from 'three';
 import type { HudSnapshot, SpotId } from '../types';
 import { Reef, Ride, damp } from './reef';
@@ -16,7 +16,6 @@ export class SurfGame {
   sun = new T.DirectionalLight(0xffffff, 3);
   keys = new Set<string>();
 
-  quality: Quality = 'ultra';
   started = false;
   paused = false;
   muted = false;
@@ -58,10 +57,8 @@ export class SurfGame {
       h = this.host.clientHeight;
     this.renderer.setPixelRatio(
       Math.min(
-        this.quality === 'ultra'
-          ? Math.max(1.5, devicePixelRatio * 1.25)
-          : devicePixelRatio,
-        Math.sqrt(resolution[this.quality] / Math.max(1, w * h)),
+        Math.max(1.5, devicePixelRatio * 1.25),
+        Math.sqrt(12_000_000 / Math.max(1, w * h)),
       ),
     );
     this.renderer.setSize(w, h);

@@ -4,12 +4,6 @@ export const bindings = {
   drive: ['D', 'Right', '→'],
   stall: ['A', 'Left', '←'],
 } as const;
-export const resolution = {
-  balanced: 2_100_000,
-  native: 8_294_400,
-  ultra: 12_000_000,
-};
-export type Quality = keyof typeof resolution;
 export function axes(keys: Set<string>, x: number, y: number) {
   const held = ([code, arrow]: readonly string[]) =>
     Number(keys.has('Arrow' + arrow) || keys.has('Key' + code));

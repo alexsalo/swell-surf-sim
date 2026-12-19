@@ -1,4 +1,4 @@
-import { bindings, type Quality } from '../config/input';
+import { bindings } from '../config/input';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
@@ -60,41 +60,8 @@ export const App: React.FC = () => {
     };
   }, [initial]);
 
-  const [quality, setQuality] = useState<Quality>(() => {
-    try {
-      const q = localStorage.getItem('swell-resolution-choice');
-      if (q === 'native' || q === 'ultra' || q === 'balanced') return q;
-    } catch {}
-    return 'ultra';
-  });
-  useEffect(() => {
-    const g = gameRef.current;
-    if (!g) return;
-    if (g.quality !== quality) {
-      g.quality = quality;
-      g.resize();
-    }
-    try {
-      localStorage.setItem('swell-resolution-choice', quality);
-    } catch {}
-  }, [quality]);
   const { climb, drop, drive, stall } = bindings;
   const k = isTouchDevice ? 2 : 0;
-  const settings = (
-    <div className="preferences">
-      <label>
-        Resolution
-        <select
-          value={quality}
-          onChange={(e) => setQuality(e.target.value as Quality)}
-        >
-          <option value="balanced">Balanced</option>
-          <option value="native">Native</option>
-          <option value="ultra">Ultra</option>
-        </select>
-      </label>
-    </div>
-  );
   const spot = hud ? SPOTS[hud.spotId] : SPOTS[initial.spot];
 
   const [copied, setCopied] = useState(false);
@@ -194,7 +161,6 @@ export const App: React.FC = () => {
                   {hud.skip ? 'Surf now' : 'Paddle out'} <ArrowUpRight />
                 </button>
               </footer>
-              {settings}
               <small>{controls}</small>
             </article>
           ) : (
@@ -376,7 +342,6 @@ export const App: React.FC = () => {
                       </>
                     )}
                   </small>
-                  {settings}
                   {skipSwitch}
                   <button className="go" onClick={() => game?.togglePause()}>
                     Resume

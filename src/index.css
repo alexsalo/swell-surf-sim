@@ -518,54 +518,6 @@ button.skip span {
     font-size: 24px;
   }
 }
-.preferences {
-  display: flex;
-  gap: 18px;
-  flex-wrap: wrap;
-  pointer-events: auto;
-  font: 600 13px Arial;
-  align-items: center;
-}
-article .preferences {
-  margin-top: 14px;
-}
-.preferences select {
-  cursor: pointer;
-  color: #fff;
-  background: #05192299;
-  border: 1px solid #ffffff44;
-  border-radius: 7px;
-  padding: 5px;
-  margin-left: 6px;
-  font: inherit;
-}
-.preferences option {
-  background: #0a2730;
-}
-@media (max-width: 510px) {
-  .preferences {
-    gap: 8px;
-    font-size: 12px;
-  }
-  .preferences label {
-    display: grid;
-    gap: 4px;
-  }
-  .preferences select {
-    margin: 0;
-  }
-}
-@media (max-height: 620px) {
-  article .preferences {
-    margin-top: 4px;
-  }
-  .rest {
-    gap: 5px;
-  }
-}
-.preferences label {
-  margin: 0;
-}
 @media (max-height: 690px) {
   .rest {
     gap: 7px;

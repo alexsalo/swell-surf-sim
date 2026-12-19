@@ -26,7 +26,16 @@ vec3 sky(vec3 d){
   float offset=mix(.68,.69,tahiti);
   float waterline=mix(.231,.276,tahiti)-.056*maui;
   vec2 plate=vec2(offset+atan(d.x,-d.z)*.74,waterline+d.y*mix(4.25-1.27*maui,2.75,tahiti));
-  float frame=smoothstep(.0,.06,min(plate.x,1.-plate.x))*smoothstep(-.14,-.01,d.y)*(1.-smoothstep(.9,1.,plate.y));
+  // Frame the Bukit cliffs around the shore camera's fixed bearing.
+  // Compress the outer margins on ultrawide screens to keep the coast continuous.
+  if(tahiti+maui<.5){
+    float bearing=atan(d.x,-d.z)+.313;
+    float lateral=1.13*bearing;
+    float extra=max(0.,abs(lateral)-.446);
+    plate.x=.5+sign(lateral)*(min(abs(lateral),.446)+.054*extra/(.054+extra));
+    plate.y=.362+5.96*d.y/max(.8,cos(bearing));
+  }
+  float frame=smoothstep(.0,maui+tahiti<.5?.012:.06,min(plate.x,1.-plate.x))*smoothstep(-.14,-.01,d.y)*(1.-smoothstep(.9,1.,plate.y));
   return mix(c,texture2D(coast,plate).rgb,frame);
 }`;
 const vertexShader = `
@@ -419,6 +428,7 @@ export class Sea {
   geo = new T.BufferGeometry();
 
   constructor(scene: T.Scene) {
+    this.coasts[0].anisotropy = 4;
     const foam = this.uniforms.foamMap.value;
     foam.wrapS = foam.wrapT = T.MirroredRepeatWrapping;
     foam.anisotropy = 4;
