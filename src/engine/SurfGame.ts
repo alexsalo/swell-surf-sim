@@ -1,4 +1,4 @@
-import { axes, resolution, type Quality, type Layout } from '../config/input';
+import { axes, resolution, type Quality } from '../config/input';
 import * as T from 'three';
 import type { HudSnapshot, SpotId } from '../types';
 import { Reef, Ride, damp } from './reef';
@@ -16,7 +16,6 @@ export class SurfGame {
   sun = new T.DirectionalLight(0xffffff, 3);
   keys = new Set<string>();
 
-  layout: Layout = 'directional';
   quality: Quality = 'native';
   started = false;
   paused = false;
@@ -186,12 +185,7 @@ export class SurfGame {
 
     if (!this.paused) {
       if (this.started) {
-        const [steer, trim] = axes(
-          this.layout,
-          this.keys,
-          this.stick,
-          this.trim,
-        );
+        const [steer, trim] = axes(this.keys, this.stick, this.trim);
         const steps = Math.max(1, Math.ceil(dt * 120));
         const wasWiped = b.wipe > 0;
         for (let i = 0; i < steps; i++)

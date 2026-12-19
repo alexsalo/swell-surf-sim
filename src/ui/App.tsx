@@ -1,4 +1,4 @@
-import { layouts, type Layout, type Quality } from '../config/input';
+import { bindings, type Quality } from '../config/input';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
@@ -60,12 +60,6 @@ export const App: React.FC = () => {
     };
   }, [initial]);
 
-  const [layout, setLayout] = useState<Layout>(() => {
-    try {
-      if (localStorage.getItem('swell-layout') === 'classic') return 'classic';
-    } catch {}
-    return 'directional';
-  });
   const [quality, setQuality] = useState<Quality>(() => {
     try {
       const q = localStorage.getItem('swell-quality');
@@ -76,30 +70,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     const g = gameRef.current;
     if (!g) return;
-    g.layout = layout;
     if (g.quality !== quality) {
       g.quality = quality;
       g.resize();
     }
     try {
-      localStorage.setItem('swell-layout', layout);
       localStorage.setItem('swell-quality', quality);
     } catch {}
-  }, [layout, quality]);
-  const { climb, drop, drive, stall } = layouts[layout];
+  }, [quality]);
+  const { climb, drop, drive, stall } = bindings;
   const k = isTouchDevice ? 2 : 0;
   const settings = (
     <div className="preferences">
-      <label>
-        Controls
-        <select
-          value={layout}
-          onChange={(e) => setLayout(e.target.value as Layout)}
-        >
-          <option value="directional">Directional</option>
-          <option value="classic">Classic</option>
-        </select>
-      </label>
       <label>
         Resolution
         <select
@@ -333,7 +315,7 @@ export const App: React.FC = () => {
                       [
                         'Cutback',
                         stall[0] + ' + ' + climb[0],
-                        layout === 'classic' ? '↘' : '↖',
+                        '↖',
                         'On the shoulder, stall and climb together mid-face.',
                       ],
                       [
