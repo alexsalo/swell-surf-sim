@@ -19,7 +19,7 @@ import type { HudSnapshot } from '../types';
 import { TouchControls } from './TouchControls';
 function parseInitialParams() {
   const q = new URLSearchParams(location.search);
-  const spot = order.find((id) => id === q.get('spot')) ?? 'uluwatu';
+  const spot = order.find((id) => id === q.get('spot')) ?? 'jaws';
   let skip = q.get('skip');
   if (skip === null)
     try {

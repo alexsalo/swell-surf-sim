@@ -8,7 +8,7 @@ const { sin, cos, PI } = Math;
 // u measures travel across the face. Above 1 the sheet rolls over the rider.
 export class Reef {
   distance = 0;
-  spot: SpotId = 'uluwatu';
+  spot: SpotId = 'jaws';
   skip = false;
   get config() {
     return SPOTS[this.spot];
