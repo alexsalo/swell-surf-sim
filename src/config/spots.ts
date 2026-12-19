@@ -1,5 +1,5 @@
 import type { SpotId } from '../types';
-export const order: SpotId[] = ['uluwatu', 'teahupoo', 'jaws'];
+export const order: SpotId[] = ['jaws', 'teahupoo', 'uluwatu'];
 export const SPOTS = {
   uluwatu: {
     id: 'uluwatu',
